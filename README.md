@@ -8,10 +8,10 @@ SSH 与串口一体化工作台：Rust 内核、WebView2 前端，编译为单�
 
 ## 获取
 
-- 从 [Releases](../../releases/latest) 下载 `sshlink.exe`，或直接取仓库根目录的同名文件。
+- 从 [Releases](../../releases/latest) 下载 `ONLYLINK.exe`，或直接取仓库根目录的同名文件。
 - 仓库只提供编译产物，不含源码。
-- 首次启动在 `%LOCALAPPDATA%\SshLink` 建立配置、会话与缓存，无需安装。
-- SHA256：`A95E6A0AD468E86D88C70660796C5C425531A8A8A6787763ABBCD794CCCC5F66`
+- 首次启动在 `%LOCALAPPDATA%\ONLYLINK` 建立配置、会话与缓存，无需安装。
+- SHA256：`59C2AFC8C5C2F271568D9CB9FD3363834B05D7C4D6C4B6910D7BD3ABE5D8C7B8`
 
 ## 能力
 
@@ -72,10 +72,10 @@ SSH 与串口一体化工作台：Rust 内核、WebView2 前端，编译为单�
 
 | 内容 | 路径 |
 | --- | --- |
-| 配置、会话、日志 | `%LOCALAPPDATA%\SshLink` |
-| WebView2 数据 | `%LOCALAPPDATA%\SshLink\WebView2` |
-| API 配置 | `%LOCALAPPDATA%\SshLink\api.json` |
-| 串口日志 | `%USERPROFILE%\Documents\SSHLink\serial-logs` |
+| 配置、会话、日志 | `%LOCALAPPDATA%\ONLYLINK` |
+| WebView2 数据 | `%LOCALAPPDATA%\ONLYLINK\WebView2` |
+| API 配置 | `%LOCALAPPDATA%\ONLYLINK\api.json` |
+| 串口日志 | `%USERPROFILE%\Documents\ONLYLINK\serial-logs` |
 
 ## 限制
 
