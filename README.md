@@ -2,7 +2,7 @@
 
 SSH 与串口一体化工作台：Rust 内核、WebView2 前端，编译为单个可执行文件。
 
-当前版本 **V1.0** · Windows 10 / 11 x64
+当前版本 **V2.0** · Windows 10 / 11 x64
 
 ![ONLYLINK 主界面](docs/preview.webp)
 
