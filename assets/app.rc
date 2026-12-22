@@ -1,0 +1,26 @@
+1 ICON "app-icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 6,0,0,0
+PRODUCTVERSION 6,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904B0"
+    {
+      VALUE "CompanyName", "ONLY"
+      VALUE "FileDescription", "ONLYLINK"
+      VALUE "FileVersion", "6.0.0"
+      VALUE "InternalName", "ONLYLINK"
+      VALUE "OriginalFilename", "ONLYLINK.exe"
+      VALUE "ProductName", "ONLYLINK"
+      VALUE "ProductVersion", "6.0.0"
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

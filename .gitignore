@@ -1,0 +1,24 @@
+# 构建产物与本地测试文件
+target/
+dist/*.exe
+ONLYLINK.exe
+build/
+*.zip
+*.sha256
+*.log
+*.bak
+*.pdb
+*.ilk
+
+# 本地测试数据
+ui-test-appdata/
+
+# 未参与构建的素材源文件
+assets/app-icon.png
+assets/app-icon-small.png
+assets/icon-src.png
+assets/green-*.png
+
+# 闭源安全模块成品（打包/构建前放入对应路径）
+lib/libsshlink_security.a
+ui/seal.min.js

@@ -1,0 +1,2002 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<title>ONLYLINK V6.0</title>
+<link rel="stylesheet" href="/vendor/xterm.css" />
+<link rel="stylesheet" href="/vendor/cm/codemirror.min.css" />
+<link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/adb-main.css" />
+<link rel="stylesheet" href="/adb-workspace.css" />
+</head>
+<body>
+
+ 
+<header class="topbar" id="titlebar">
+  <div class="brand">
+    <span class="brand-mark">
+      <img src="/app-icon.png" alt="" draggable="false">
+    </span>
+    <span class="brand-name">ONLYLINK</span>
+    <span class="brand-ver" id="brandVersion">V6.0</span>
+  </div>
+
+  <div class="topbar-right">
+    <button class="icon-btn theme-btn" id="btnTheme" data-mode="system" title="外观">
+      <svg class="ico-dark" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.2 14.6a7.9 7.9 0 0 1-10.8-10.8A7.2 7.2 0 1 0 20.2 14.6z"/></svg>
+      <svg class="ico-light" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2.6v2.4M12 19v2.4M2.6 12h2.4M19 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/></svg>
+      <svg class="ico-system" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4.5" width="18" height="12" rx="1.6"/><path d="M9 20h6M12 16.5v3.5"/></svg>
+      <svg class="ico-glass" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.1s5.8 6.2 5.8 10.2a5.8 5.8 0 1 1-11.6 0C6.2 9.3 12 3.1 12 3.1z"/><path d="M9.3 13.4a2.7 2.7 0 0 0 2.7 2.7"/></svg>
+    </button>
+    <button class="icon-btn" id="btnSettings" title="设置">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3.2"/><path d="M19.3 13.2a7.5 7.5 0 0 0 0-2.4l2-1.5-2-3.5-2.5 1a7.4 7.4 0 0 0-2-1.2l-.4-2.7h-4l-.4 2.7a7.4 7.4 0 0 0-2 1.2l-2.5-1-2 3.5 2 1.5a7.5 7.5 0 0 0 0 2.4l-2 1.5 2 3.5 2.5-1a7.4 7.4 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7.4 7.4 0 0 0 2-1.2l2.5 1 2-3.5z"/></svg>
+    </button>
+    <div class="win-ctl">
+      <button class="win-btn" id="winMin" title="最小化"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button class="win-btn" id="winMax" title="最大化 / 还原"><svg viewBox="0 0 12 12" width="11" height="11"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button class="win-btn close" id="winClose" title="最小化到托盘"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    </div>
+  </div>
+</header>
+
+ 
+<section class="connectbar hide" id="connectbar">
+  <div class="field f-host">
+    <label for="fHost">主机</label>
+    <div class="host-box" id="sshHostBox">
+      <input id="fHost" value="" spellcheck="false" placeholder="IP 或 域名" autocomplete="off" />
+      <button class="host-caret host-caret-btn" id="btnHostPick" type="button" title="选择主机" aria-label="选择主机" aria-haspopup="listbox" aria-expanded="false" aria-controls="presetMenu">
+        <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+      </button>
+      <div class="preset-menu host-menu" id="presetMenu" role="listbox" hidden></div>
+    </div>
+  </div>
+  <div class="field f-port">
+    <label for="fPort">端口</label>
+    <input id="fPort" value="22" spellcheck="false" autocomplete="off" />
+  </div>
+  <div class="field f-user">
+    <label for="fUser">用户</label>
+    <input id="fUser" value="" spellcheck="false" autocomplete="off" placeholder="root" />
+  </div>
+  <div class="field f-pass">
+    <label for="fPass">密码</label>
+    <input id="fPass" type="password" spellcheck="false" placeholder="留空则使用私钥" autocomplete="off" />
+    <button class="pass-eye bar-pass-eye" id="fPassEye" type="button" title="显示密码" aria-label="显示密码">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="eye-open" d="M2.2 12c1.8-3.6 5.3-6 9.8-6s8 2.4 9.8 6c-1.8 3.6-5.3 6-9.8 6s-8-2.4-9.8-6z"/>
+        <circle class="eye-open" cx="12" cy="12" r="2.6"/>
+        <path class="eye-slash" d="M4 4l16 16"/>
+      </svg>
+    </button>
+  </div>
+  <button class="btn btn-ghost" id="btnKey" title="选择本地私钥文件">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="3.4"/><path d="M11 12l8-8M16 4l3 3M14 6l2.4 2.4"/></svg>
+    私钥
+  </button>
+  <button class="btn btn-ghost save-btn" id="btnSaveSession" type="button" disabled title="保存当前会话的主机、端口、用户名和密码 / 私钥到会话卡片">保存配置</button>
+  <button class="btn conn-toggle" id="btnConnToggle" data-state="idle">
+    <span class="conn-spin"></span><span class="btn-label">连接</span>
+  </button>
+</section>
+
+ 
+<section class="serialbar hide" id="serialbar">
+  <div class="serial-id">
+    <div class="field f-host serial-host-field">
+      <label for="btnSerialHostPick">主机</label>
+      <div class="host-box serial-host-combo" id="serialHostCombo">
+        <button class="serial-host-pick" id="btnSerialHostPick" type="button" title="选择主机" aria-haspopup="menu" aria-expanded="false">
+          <span class="serial-host-label" id="serialHostLabel">COM</span>
+        </button>
+        <span class="host-caret" aria-hidden="true">
+          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+        </span>
+        <div class="preset-menu host-menu serial-host-menu" id="serialHostMenu" role="menu" hidden></div>
+      </div>
+    </div>
+
+    <div class="field f-serial-stat serial-baud-field">
+      <label for="serialTopBaud">波特率</label>
+      <div class="host-box serial-host-combo serial-top-combo" id="serialTopBaudCombo">
+        <input class="serial-top-input" id="serialTopBaud" value="1500000" inputmode="numeric" spellcheck="false" autocomplete="off" aria-haspopup="menu" aria-expanded="false" />
+        <button class="host-caret serial-top-caret" id="btnSerialTopBaudPick" type="button" title="常用波特率" aria-label="常用波特率">
+          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+        </button>
+        <div class="preset-menu host-menu serial-host-menu serial-baud-menu serial-baud-top" id="serialTopBaudMenu" role="menu" hidden></div>
+      </div>
+    </div>
+    <div class="field f-serial-stat serial-top-field">
+      <label for="serialTopFrame">数据格式</label>
+      <div class="host-box serial-host-combo serial-top-combo" id="serialTopFrameCombo">
+        <input class="serial-top-input" id="serialTopFrame" value="8N1" spellcheck="false" autocomplete="off" aria-haspopup="menu" aria-expanded="false" />
+        <button class="host-caret serial-top-caret" id="btnSerialTopFramePick" type="button" title="常用数据格式" aria-label="常用数据格式">
+          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+        </button>
+        <div class="preset-menu host-menu serial-host-menu serial-top-menu" id="serialTopFrameMenu" role="menu" hidden></div>
+      </div>
+    </div>
+    <div class="field f-serial-stat serial-top-field">
+      <label for="serialTopEncoding">编码</label>
+      <div class="host-box serial-host-combo serial-top-combo" id="serialTopEncodingCombo">
+        <input class="serial-top-input" id="serialTopEncoding" value="UTF-8" spellcheck="false" autocomplete="off" aria-haspopup="menu" aria-expanded="false" />
+        <button class="host-caret serial-top-caret" id="btnSerialTopEncodingPick" type="button" title="常用编码" aria-label="常用编码">
+          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+        </button>
+        <div class="preset-menu host-menu serial-host-menu serial-top-menu" id="serialTopEncodingMenu" role="menu" hidden></div>
+      </div>
+    </div>
+    <div class="field f-serial-stat serial-top-field">
+      <label for="serialTopEol">行尾</label>
+      <div class="host-box serial-host-combo serial-top-combo" id="serialTopEolCombo">
+        <input class="serial-top-input" id="serialTopEol" value="CRLF" spellcheck="false" autocomplete="off" aria-haspopup="menu" aria-expanded="false" />
+        <button class="host-caret serial-top-caret" id="btnSerialTopEolPick" type="button" title="常用行尾" aria-label="常用行尾">
+          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+        </button>
+        <div class="preset-menu host-menu serial-host-menu serial-top-menu" id="serialTopEolMenu" role="menu" hidden></div>
+      </div>
+    </div>
+
+    <div class="serial-tools">
+      <button class="mini-btn serial-toggle" id="btnSerialHex" type="button" title="HEX 发送与显示">HEX</button>
+      <button class="mini-btn serial-toggle" id="btnSerialTs" type="button" title="在接收数据前显示时间戳">时间戳</button>
+      <button class="mini-btn serial-toggle" id="btnSerialEcho" type="button" title="发送时在终端显示本地回显">回显</button>
+      <div class="serial-timed-wrap">
+        <button class="mini-btn serial-toggle" id="btnSerialTimed" type="button" title="按固定间隔循环发送同一段内容">定时</button>
+        <div class="serial-timed-pop" id="serialTimedPop" hidden>
+          <div class="serial-timed-head">
+            <span>周期发送</span>
+            <b id="serialTimedState">已停止</b>
+          </div>
+          <div class="serial-timed-row">
+            <label for="serialTimedInterval">间隔</label>
+            <input id="serialTimedInterval" type="number" min="50" max="3600000" step="50" value="1000" inputmode="numeric" />
+            <span>ms</span>
+          </div>
+          <input class="serial-timed-text" id="serialTimedText" autocomplete="off" spellcheck="false" placeholder="要循环发送的内容" />
+          <div class="serial-timed-actions">
+            <button class="mini-btn primary" id="serialTimedStart" type="button">开始</button>
+            <button class="mini-btn" id="serialTimedStop" type="button" disabled>停止</button>
+          </div>
+        </div>
+      </div>
+      <span class="serial-stats" id="serialStats" hidden>RX 0 B · TX 0 B</span>
+    </div>
+    <button class="btn btn-ghost save-btn" id="btnSerialSave" type="button" disabled title="保存当前串口配置">保存配置</button>
+  </div>
+  <div class="serial-actions">
+    <button class="btn serial-back-btn" id="btnSerialBack" type="button">SSH 终端</button>
+    <button class="btn conn-toggle serial-conn" id="btnSerialConn" type="button" data-state="idle"><span class="conn-spin"></span><span class="btn-label">连接</span></button>
+  </div>
+</section>
+
+ 
+<section class="connectbar adb-connbar hide" id="adbConnbar">
+  <div class="field f-host">
+    <label for="adbConnSerial">主机</label>
+    <div class="host-box" id="adbConnHostBox">
+      <input id="adbConnSerial" value="" readonly spellcheck="false" autocomplete="off" title="选择主机" />
+      <button class="host-caret host-caret-btn" id="adbConnHostPick" type="button" title="选择主机" aria-label="选择主机" aria-haspopup="listbox" aria-expanded="false" aria-controls="adbConnHostMenu">
+        <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+      </button>
+      <div class="preset-menu host-menu" id="adbConnHostMenu" role="listbox" hidden></div>
+    </div>
+  </div>
+  <div class="field f-port">
+    <label for="adbConnPort">端口</label>
+    <input id="adbConnPort" value="—" readonly spellcheck="false" autocomplete="off" title="ADB 端口" />
+  </div>
+  <div class="field f-model">
+    <label for="adbConnModel">型号</label>
+    <input id="adbConnModel" value="" readonly spellcheck="false" autocomplete="off" />
+  </div>
+  <div class="field f-android">
+    <label for="adbConnAndroid">安卓版本</label>
+    <input id="adbConnAndroid" value="—" readonly spellcheck="false" autocomplete="off" />
+  </div>
+  <div class="field f-kernel">
+    <label for="adbConnKernel">内核版本</label>
+    <input id="adbConnKernel" value="—" readonly spellcheck="false" autocomplete="off" />
+  </div>
+  <div class="field f-type">
+    <label for="adbConnType">连接方式</label>
+    <input id="adbConnType" value="ADB 设备" readonly spellcheck="false" autocomplete="off" />
+  </div>
+  <div class="adb-conn-actions">
+    <button class="btn adb-power-btn" id="adbPowerBtn" type="button" title="电源菜单">
+      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.4v5.2"/><path d="M4.6 4.4a4.9 4.9 0 1 0 6.8 0"/></svg>
+      <span>电源</span>
+    </button>
+    <button class="btn conn-toggle" id="adbConnToggle" data-state="live" type="button" title="断开当前 ADB 会话"><span class="conn-spin"></span><span class="btn-label">断开</span></button>
+  </div>
+</section>
+
+<div class="modal" id="adbPowerModal" hidden>
+  <div class="modal-card adb-power-card">
+    <div class="modal-head">
+      <b>电源</b>
+      <span class="modal-x" id="adbPowerX">✕</span>
+    </div>
+    <div class="modal-body adb-power-body">
+      <div class="adb-power-grid" id="adbPowerGrid">
+        <button class="adb-power-item" type="button" data-power="reboot">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.4 10a6.4 6.4 0 1 1-1.9-4.55"/><path d="M16.6 3.4v3.7h-3.7"/></svg></span>
+          <span class="adb-power-label">重启</span>
+        </button>
+        <button class="adb-power-item" type="button" data-power="poweroff">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 2.4v7"/><path d="M6.1 5.2a6.6 6.6 0 1 0 7.8 0"/></svg></span>
+          <span class="adb-power-label">关机</span>
+        </button>
+        <button class="adb-power-item" type="button" data-power="softpoweroff">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.6v5.2"/><path d="M7.5 5.3L10 7.8l2.5-2.5"/><path d="M5.6 7.4a6 6 0 1 0 8.8 0"/></svg></span>
+          <span class="adb-power-label">软关机</span>
+        </button>
+        <button class="adb-power-item" type="button" data-power="recovery">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.4 10a6.4 6.4 0 1 1-1.9-4.55"/><path d="M16.6 3.4v3.7h-3.7"/><path d="M10 7.4v5.2M7.4 10h5.2"/></svg></span>
+          <span class="adb-power-label">Recovery</span>
+        </button>
+        <button class="adb-power-item" type="button" data-power="fastboot">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.2L4.6 11h4.5l-.7 6.8 6.9-9.1h-4.6z"/></svg></span>
+          <span class="adb-power-label">Fastboot</span>
+        </button>
+        <button class="adb-power-item" type="button" data-power="bootloader">
+          <span class="adb-power-ico"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.4l6 3.4v8.4l-6 3.4-6-3.4V5.8z"/><circle cx="10" cy="9.2" r="2"/><path d="M10 11.2v3.1"/></svg></span>
+          <span class="adb-power-label">Bootloader</span>
+        </button>
+      </div>
+    </div>
+    <div class="modal-foot adb-power-foot">
+      <button class="mini-btn" id="adbPowerClose" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<main class="layout">
+
+  <button class="tree-restore" id="btnRestoreTree" type="button" title="展开目录">
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.7"/><path d="M6.5 2.4v11.2"/><path d="M8.7 6.1l1.9 1.9-1.9 1.9"/></svg>
+  </button>
+
+   
+  <aside class="panel panel-tree">
+    <div class="panel-head">
+      <span class="panel-title"><i class="ico" id="treePanelIcon">▤</i><span id="treePanelTitle">目录</span></span>
+      <div class="head-actions">
+        <button class="mini-btn icon-only" id="btnCollapseTree" title="收起全部目录">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M3.9 10.9L8 6.8L12.1 10.9M3.9 6.8L8 2.7L12.1 6.8"/></svg>
+        </button>
+        <button class="mini-btn" id="btnRefreshTree" title="刷新目录树（保留已展开目录）">↻</button>
+        <button class="mini-btn icon-only" id="btnCollapseSide" title="收起目录面板">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.7"/><path d="M6.5 2.4v11.2"/><path d="M10.6 6.1L8.7 8l1.9 1.9"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="serial-left" id="serialLeft" hidden>
+      <section class="panel serial-card">
+        <div class="serial-card-head">
+          <span class="serial-card-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 1.8v3M10 1.8v3M4 4.8h8v2.4a4 4 0 0 1-8 0z"/><path d="M8 11.2V14.2"/></svg>
+            当前串口
+          </span>
+          <span class="serial-dot" id="serialDot" title="串口连接状态"></span>
+        </div>
+        <div class="serial-current-body"><b id="serialLeftPort">—</b></div>
+      </section>
+
+      <section class="panel serial-card serial-ports-card">
+        <div class="serial-card-head">
+          <span class="serial-card-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.4" width="12" height="11.2" rx="1.6"/><path d="M4.6 5.6h6.8M4.6 8h6.8M4.6 10.4h4.6"/></svg>
+            本机串口
+            <span class="serial-card-count" id="serialLeftCount">—</span>
+          </span>
+          <button class="mini-btn icon-only serial-card-act" id="btnSerialLeftRefresh" type="button" title="扫描端口" aria-label="扫描端口">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.2 6.4A5.6 5.6 0 0 0 3.2 5.4"/><path d="M2.8 9.6A5.6 5.6 0 0 0 12.8 10.6"/><path d="M3.2 2.8v2.7h2.7M12.8 13.2v-2.7h-2.7"/></svg>
+          </button>
+        </div>
+        <div class="serial-left-list" id="serialLeftList"></div>
+        <div class="serial-left-hint" id="serialLeftHint">串口直接显示在当前 SSH 标签内，切换 SSH 终端不会断开串口。</div>
+      </section>
+
+      <section class="panel serial-card">
+        <div class="serial-card-head">
+          <span class="serial-card-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 2.2h6.2L13 5.6v8.2H3.4z"/><path d="M9.4 2.4v3.4h3.4M5.6 9h4.8M5.6 11.6h3.2"/></svg>
+            日志 <span class="en">LOG</span>
+          </span>
+        </div>
+        <div class="serial-log-body">
+          <input type="hidden" id="serialLogDir" value="" />
+          <div class="serial-log-file" id="serialLogFile">未生成日志文件</div>
+          <div class="serial-info-actions serial-log-actions">
+            <button class="mini-btn" id="btnSerialLogPick" type="button" title="选择日志保存目录">选择</button>
+            <button class="mini-btn" id="btnSerialLogFolder" type="button" title="打开日志保存目录">打开</button>
+            <button class="mini-btn" id="btnSerialLogClear" type="button" title="清空当前日志">清空</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="tree-wrap">
+      <div class="tree-scroll">
+        <div id="treeRoot" class="tree"></div>
+        <div class="tree-empty" id="treeEmpty">连接后显示远端目录结构</div>
+      </div>
+      <button class="term-scroll-cap tree-cap up" id="treeScrollTop" type="button" aria-label="回到顶部" hidden></button>
+      <button class="term-scroll-cap tree-cap down" id="treeScrollEnd" type="button" aria-label="跳到末尾" hidden></button>
+      <div class="tree-thumb" id="treeThumb" hidden></div>
+    </div>
+
+     
+    <section class="xfer-dock" id="transferDock">
+      <div class="xfer-head">
+        <span class="panel-title"><i class="ico">⇅</i>文件传输</span>
+        <span class="xfer-running" id="xferRunning" hidden><i></i><span id="xferRunningText">0</span></span>
+        <button type="button" class="xfer-clear" id="xferClear" hidden>清空</button>
+      </div>
+      <div class="xfer-list" id="xferList"></div>
+    </section>
+
+    <section class="xfer-dock" id="adbXferDock" hidden>
+      <div class="xfer-head">
+        <span class="panel-title"><i class="ico">⇅</i>文件传输</span>
+        <span class="xfer-running" id="adbXferRunning" hidden><i></i><span id="adbXferRunningText">0</span></span>
+        <button type="button" class="xfer-clear" id="adbXferClear" hidden>清空</button>
+      </div>
+      <div class="xfer-list" id="adbXferList"></div>
+    </section>
+
+    <div class="panel-foot file-foot tree-footbar">
+      <span id="treeFoot">SFTP · readdir</span>
+    </div>
+  </aside>
+
+  <div class="splitter tree-splitter" id="treeSplitter" title="拖动调整目录宽度"></div>
+
+   
+  <section class="center-col">
+
+    <div class="work-area">
+    <div class="panel panel-term">
+      <div class="tabs-bar hide">
+        <div class="tabs" id="sessionTabs"></div>
+        <button class="tab-new" id="btnNewSession" type="button" title="新建会话">＋</button>
+        <div class="tabs-tools">
+          <span class="lat-badge" id="sessLatency" hidden title="SSH 连接延迟">-- ms</span>
+          <button class="mini-btn" id="btnCopyAll" type="button">复制</button>
+          <button class="mini-btn" id="btnClear" type="button">清屏</button>
+        </div>
+      </div>
+      <div class="adb-work" id="adbWork">
+        <iframe class="adb-work-frame" id="adbWorkFrame" title="ADB 设备操作窗口"></iframe>
+      </div>
+      <div class="term-host" id="termHost"></div>
+      <div class="term-find" id="termFind" hidden>
+        <span class="term-find-ico" aria-hidden="true">⌕</span>
+        <input id="termFindInput" autocomplete="off" spellcheck="false" placeholder="在终端中查找…" />
+        <span class="term-find-count" id="termFindCount">0/0</span>
+        <button class="term-find-btn" id="termFindPrev" type="button" title="上一个">↑</button>
+        <button class="term-find-btn" id="termFindNext" type="button" title="下一个">↓</button>
+        <button class="term-find-btn close" id="termFindClose" type="button" title="关闭">✕</button>
+      </div>
+      <div class="conn-inline" id="connInline" hidden>
+        <span class="conn-spinner"></span>
+        <span class="conn-inline-text" id="connInlineText">正在连接…</span>
+        <span class="conn-inline-track"><i id="connInlineFill"></i></span>
+        <span class="conn-inline-pct" id="connInlinePct">0%</span>
+      </div>
+      <div class="term-boot" id="termBoot">
+        <div class="session-home">
+          <div class="session-home-head">
+            <div>
+              <div class="session-home-title">会话列表</div>
+            </div>
+            <div class="session-head-actions">
+              <button class="mini-btn add-session-btn" id="btnAddSession" type="button"><span class="plus">＋</span>添加会话</button>
+              <button class="mini-btn add-session-btn" id="btnManageSessions" type="button">会话管理</button>
+              <button class="mini-btn add-session-btn" id="btnPresetScripts" type="button">预设脚本</button>
+            </div>
+          </div>
+          <div class="session-list" id="sessionList"></div>
+        </div>
+      </div>
+      <div class="term-pop" id="quickPop" hidden>
+        <div class="pop-head">
+          <span>预设脚本</span>
+          <div class="pop-head-actions">
+            <button class="mini-btn" id="btnManageCmds" type="button" title="打开预设脚本管理">管理</button>
+            <button class="mini-btn" id="btnAddCmd" type="button">＋ 添加</button>
+          </div>
+        </div>
+        <div class="quick-cols"><span>序号</span><span>名称</span><span>类型</span><span>内容</span><span></span></div>
+        <div class="quick-list" id="qcList"></div>
+      </div>
+      <div class="term-pop hist-pop" id="histPop" hidden>
+        <div class="pop-head">
+          <span>历史命令</span>
+          <button class="mini-btn" id="btnClearHistory" type="button">清空</button>
+        </div>
+        <div class="quick-list hist-list" id="histList"></div>
+      </div>
+      <div class="term-cmdbar">
+        <span class="cmd-prompt" id="cmdPrompt">$</span>
+        <input id="cmdInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 执行" />
+        <button class="cmd-btn" id="btnHistory" type="button" title="查看历史命令">历史</button>
+        <button class="cmd-btn" id="btnSerialQuick" type="button" hidden title="单击执行第一条预设命令；长按进入预设命令设置">快捷</button>
+        <button class="cmd-btn" id="btnQuick" type="button" title="展开快捷命令">快捷</button>
+      </div>
+      <div class="serial-pane" id="serialPaneHost" hidden>
+        <div class="serial-pane-head">
+          <span class="serial-dot" id="serialPaneDot"></span>
+          <b id="serialPaneName">COM</b>
+          <span class="serial-pane-cfg" id="serialPaneCfg">1500000 · 8N1</span>
+          <span class="serial-pane-state" id="serialPaneState">未连接</span>
+          <span class="serial-pane-stats" id="serialPaneStats">RX 0 B · TX 0 B</span>
+          <span class="serial-pane-spacer"></span>
+          <button class="mini-btn" id="btnSerialPaneSsh" type="button" title="回到当前 SSH 终端">SSH 终端</button>
+          <button class="mini-btn" id="btnSerialPaneCfg" type="button">串口设置</button>
+          <button class="mini-btn primary" id="btnSerialPaneConn" type="button">连接</button>
+        </div>
+        <div class="serial-pane-term" id="serialPaneTerm"></div>
+        <div class="serial-pane-send">
+          <span class="serial-pane-prompt">›</span>
+          <input id="serialPaneInput" autocomplete="off" spellcheck="false" placeholder="输入要发送的数据，Enter 发送" />
+          <select class="serial-pane-eol" id="serialPaneEol" title="发送行尾">
+            <option value="none">无行尾</option>
+            <option value="cr">CR</option>
+            <option value="lf">LF</option>
+            <option value="crlf" selected>CRLF</option>
+          </select>
+          <button class="cmd-btn serial-toggle" id="btnSerialPaneHex" type="button" title="HEX 发送与显示">HEX</button>
+          <button class="cmd-btn primary" id="btnSerialPaneSend" type="button">发送</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="splitter" id="splitter" hidden></div>
+
+    <div class="panel panel-edit" id="editPanel" hidden>
+      <div class="panel-head">
+        <span class="panel-title"><i class="ico">✎</i>文件 <span class="en">EDIT</span></span>
+        <span class="path-chip" id="editName">—</span>
+        <div class="head-actions">
+          <button class="mini-btn" id="btnEditFull" type="button" title="全屏编辑（Esc 退出）">全屏</button>
+          <button class="mini-btn save-btn" id="btnEditSave" disabled>保存</button>
+          <button class="mini-btn" id="btnEditClose" title="关闭当前文件">关闭</button>
+        </div>
+      </div>
+      <div class="edit-tabs" id="editTabs"></div>
+      <div class="edit-meta" id="editMeta">—</div>
+      <div class="edit-body"><textarea id="editArea" spellcheck="false" readonly placeholder="双击文件列表中的文件以预览"></textarea></div>
+      <div class="panel-foot" id="editFoot">双击文件行可预览 / 编辑</div>
+    </div>
+    </div>
+
+    <div class="splitter file-splitter" id="fileSplitter" title="拖动调整当前目录高度"></div>
+
+    <div class="bottom-dock">
+      <div class="panel panel-files">
+        <div class="panel-head">
+          <span class="panel-title"><i class="ico">▦</i>当前目录</span>
+          <input class="path-chip" id="filePath" value="/" autocomplete="off" spellcheck="false" aria-label="当前目录路径，输入后回车跳转" />
+          <div class="head-actions" id="dirActions">
+            <span class="file-sel-count" id="fileSelCount" hidden></span>
+            <input class="file-search" id="fileSearch" type="search" placeholder="筛选名称…" autocomplete="off" spellcheck="false" />
+            <button class="mini-btn" id="btnUpload" title="上传文件（也可直接拖拽到列表）">↑ 上传</button>
+            <button class="mini-btn" id="btnRefreshDir" title="刷新当前目录">↻ 刷新</button>
+            <button class="mini-btn follow-toggle" id="btnFollowTree" type="button" title="当前目录跟随左侧目录" aria-pressed="true">⇄ 跟随</button>
+          </div>
+        </div>
+        <div class="file-table-wrap">
+          <div class="table-scroll" id="fileScroll">
+            <table class="file-table">
+              <thead>
+                <tr><th class="c-check"><input type="checkbox" class="manage-check" id="fileSelAll" title="全选当前列表" /></th><th class="c-name">名称</th><th class="c-size">大小</th><th class="c-date">修改日期</th><th class="c-perm">权限</th></tr>
+              </thead>
+              <tbody id="fileBody"></tbody>
+            </table>
+            <div class="table-empty" id="fileEmpty">尚未读取目录</div>
+            <div class="drop-mask" id="dropMask"><span>松开鼠标即可上传到当前目录</span></div>
+          </div>
+          <button class="term-scroll-cap up" id="fileScrollTop" type="button" aria-label="回到顶部" hidden></button>
+          <button class="term-scroll-cap down" id="fileScrollEnd" type="button" aria-label="跳到末尾" hidden></button>
+        </div>
+        <input type="file" id="fileUp" multiple hidden />
+        <div class="panel-foot file-panel-foot">
+          <span id="fileFoot">0 项</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+   
+  <aside class="side-col" id="sideCol">
+    <div class="panel host-card">
+      <div class="host-card-head">
+        <span class="host-card-title">
+          <svg class="host-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.8" y="2.3" width="12.4" height="8.2" rx="1"/><path d="M5 13.2h6M8 10.5v2.7"/></svg>
+          系统
+        </span>
+        <span class="host-uptime"><span>运行时长</span><b id="ovUptime">—</b></span>
+      </div>
+      <div class="host-grid">
+        <div class="kv"><span>主机</span><b id="ovHost">—</b></div>
+        <div class="kv"><span>架构</span><b id="ovArch">—</b></div>
+        <div class="kv"><span>系统</span><b id="ovOs">—</b></div>
+        <div class="kv"><span>内核</span><b id="ovKernel">—</b></div>
+      </div>
+    </div>
+
+    <div class="panel gauge-card perf-card cpu-card">
+      <div class="panel-head cpu-head">
+        <span class="panel-title">
+          <svg class="cpu-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="4" y="4" width="8" height="8" rx="1.4"/>
+            <path d="M6.4 1.6v2.4M9.6 1.6v2.4M6.4 12v2.4M9.6 12v2.4M1.6 6.4h2.4M1.6 9.6h2.4M12 6.4h2.4M12 9.6h2.4"/>
+            <rect x="6.4" y="6.4" width="3.2" height="3.2" rx=".6" fill="currentColor" stroke="none"/>
+          </svg>
+          CPU
+        </span>
+        <button class="cpu-cores" id="cpuCoresBtn" type="button" title="展开每核心使用率">
+          <span id="cpuCoresLabel">— 核</span>
+          <svg class="cores-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3.2 10.8 8 6 12.8"/></svg>
+        </button>
+      </div>
+      <div class="cpu-body">
+        <div class="mem-ring-wrap cpu-ring-wrap">
+          <svg class="mem-ring-svg" viewBox="0 0 100 100">
+            <circle class="mem-ring-track" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="75 25" transform="rotate(135 50 50)"></circle>
+            <circle class="mem-ring-fill cpu-ring-fill" id="cpuRingFill" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="0 100" transform="rotate(135 50 50)"></circle>
+          </svg>
+          <div class="mem-ring-label cpu-ring-label"><b id="cpuPct">0</b><small>%</small></div>
+        </div>
+        <div class="cpu-main">
+          <div class="cpu-rate-row"><b id="cpuRate">0.0%</b></div>
+          <div class="bar cpu-bar"><div class="bar-fill used" id="cpuBar" style="width:0%"></div></div>
+        </div>
+      </div>
+      <div class="core-section" id="coreSection" hidden>
+        <div class="core-head"><span>每核心使用率</span><span class="core-range" id="coreRange">—</span></div>
+        <div class="core-list" id="coreList"></div>
+      </div>
+      <div class="gauge-foot"><span id="cpuInfo">—</span></div>
+    </div>
+
+    <div class="panel gauge-card perf-card mem-card">
+      <div class="panel-head">
+        <span class="panel-title">
+          <svg class="mem-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="1.8" y="3.5" width="12.4" height="9" rx="1.2"/>
+            <path d="M4.3 6v4M6.9 6v4M9.5 6v4M11.9 6v4"/>
+          </svg>
+          内存
+        </span>
+      </div>
+      <div class="mem-body">
+        <div class="mem-ring-wrap">
+          <svg class="mem-ring-svg" viewBox="0 0 100 100">
+            <circle class="mem-ring-track" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="75 25" transform="rotate(135 50 50)"></circle>
+            <circle class="mem-ring-fill" id="memRingFill" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="0 100" transform="rotate(135 50 50)"></circle>
+          </svg>
+          <div class="mem-ring-label"><b id="memPct">0</b><small>%</small></div>
+        </div>
+        <div class="mem-main">
+          <div class="mem-label-row"><b id="memRamPct">0%</b></div>
+          <div class="bar bar-split mem-bar">
+            <div class="bar-fill used" id="memUsed" style="width:0%"></div>
+            <div class="bar-fill cache" id="memCache" style="width:0%"></div>
+          </div>
+          <div class="mem-use" id="memText">—</div>
+        </div>
+      </div>
+      <div class="mem-swap">
+        <div class="mem-label-row"><span>Swap</span><span class="swap-vals"><b id="swapPct">0%</b><span id="swapText">—</span></span></div>
+        <div class="bar mem-bar"><div class="bar-fill used" id="swapUsed" style="width:0%"></div></div>
+      </div>
+    </div>
+
+    <div class="panel panel-net">
+      <div class="panel-head net-head">
+        <span class="panel-title">
+          <svg class="net-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="1.5" y="1.5" width="4" height="4" rx="1"/>
+            <rect x="10.5" y="1.5" width="4" height="4" rx="1"/>
+            <rect x="6" y="10.5" width="4" height="4" rx="1"/>
+            <path d="M5.5 3.5h5M3.5 5.5v5M12.5 5.5v5M8 10.5v-2"/>
+          </svg>
+          网络
+        </span>
+        <span class="head-actions">
+          <button class="net-eye" id="netEye" type="button" title="显示其他网络接口" aria-label="显示其他网络接口" aria-pressed="false">
+            <svg class="eye-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M1.8 8s2.5-4.1 6.2-4.1S14.2 8 14.2 8 11.7 12.1 8 12.1 1.8 8 1.8 8Z"/>
+              <circle cx="8" cy="8" r="1.7"/>
+              <path d="M2.2 13.8 13.8 2.2"/>
+            </svg>
+            <svg class="eye-on" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M1.8 8s2.5-4.1 6.2-4.1S14.2 8 14.2 8 11.7 12.1 8 12.1 1.8 8 1.8 8Z"/>
+              <circle cx="8" cy="8" r="1.9"/>
+            </svg>
+          </button>
+        </span>
+      </div>
+      <div class="net-body">
+        <div class="net-ifrow" id="netIfaceRow">
+          <span class="net-ifname" id="netIface">eth0</span>
+          <span class="net-speed up"><span class="net-arrow">↑</span><b id="netTx">—</b></span>
+          <span class="net-speed down"><span class="net-arrow">↓</span><b id="netRx">—</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel panel-disk">
+      <div class="panel-head">
+        <span class="panel-title">
+          <svg class="disk-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <ellipse cx="8" cy="4.1" rx="5.1" ry="2.1"/>
+            <path d="M2.9 4.1v7.6c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2V4.1"/>
+            <path d="M2.9 8c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2"/>
+          </svg>
+          磁盘
+        </span>
+      </div>
+      <div class="disk-list" id="diskList"><div class="disk-empty">—</div></div>
+    </div>
+
+    <div class="panel panel-proc">
+      <div class="panel-head">
+        <span class="panel-title">
+          <svg class="proc-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="3.2" cy="4" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.2" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.2" cy="12" r="1.1" fill="currentColor" stroke="none"/>
+            <path d="M6.2 4h6.6M6.2 8h6.6M6.2 12h6.6"/>
+          </svg>
+          进程
+        </span>
+        <div class="head-actions">
+          <span class="proc-count" id="procCount" hidden>0</span>
+          <button class="mini-btn" id="btnRefreshProc" title="立即刷新进程与指标">刷新</button>
+        </div>
+      </div>
+      <div class="table-scroll proc-scroll">
+        <table class="proc-table">
+          <thead><tr>
+            <th class="c-seq">#</th>
+            <th class="c-pid">PID</th>
+            <th class="c-cpu proc-sort" data-sort="cpu" title="点击切换 CPU 占用升序 / 倒序">CPU<span class="sort-ind on" id="procSortCpu">▼</span></th>
+            <th class="c-mem proc-sort" data-sort="mem" title="点击切换内存占用升序 / 倒序">MEM<span class="sort-ind" id="procSortMem">▼</span></th>
+            <th class="c-cmd">命令</th>
+          </tr></thead>
+          <tbody id="procBody"></tbody>
+        </table>
+        <div class="table-empty" id="procEmpty">—</div>
+      </div>
+    </div>
+
+    <div class="adb-side-panel" id="adbSidePanel">
+      <div class="panel host-card">
+        <div class="host-card-head">
+          <span class="host-card-title">
+            <svg class="host-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.8" y="2.3" width="12.4" height="8.2" rx="1"/><path d="M5 13.2h6M8 10.5v2.7"/></svg>
+            设备
+          </span>
+          <span class="stat-badge" id="adbRootBadge">—</span>
+        </div>
+        <div class="host-grid">
+          <div class="kv"><span>型号</span><b id="adbHostModel">—</b></div>
+          <div class="kv"><span>版本</span><b id="adbHostAndroid">—</b></div>
+          <div class="kv"><span>处理器</span><b id="adbHostSoc">—</b></div>
+          <div class="kv"><span>内核</span><b id="adbHostKernel">—</b></div>
+          <div class="kv"><span>架构</span><b id="adbHostArch">—</b></div>
+          <div class="kv"><span>SDK</span><b id="adbHostSdk">—</b></div>
+          <div class="kv"><span>分辨率·DPI</span><b id="adbHostRes">—</b></div>
+          <div class="kv"><span>GPU</span><b id="adbHostGpu">—</b></div>
+          <div class="kv span2"><span>序列号</span><b id="adbHostSerial">—</b></div>
+        </div>
+      </div>
+
+      <div class="panel gauge-card perf-card cpu-card">
+        <div class="panel-head cpu-head">
+          <span class="panel-title">
+            <svg class="cpu-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <rect x="4" y="4" width="8" height="8" rx="1.4"/>
+              <path d="M6.4 1.6v2.4M9.6 1.6v2.4M6.4 12v2.4M9.6 12v2.4M1.6 6.4h2.4M1.6 9.6h2.4M12 6.4h2.4M12 9.6h2.4"/>
+              <rect x="6.4" y="6.4" width="3.2" height="3.2" rx=".6" fill="currentColor" stroke="none"/>
+            </svg>
+            CPU
+          </span>
+          <span class="cpu-cores"><span id="adbCpuCores">— 核</span></span>
+        </div>
+        <div class="cpu-body">
+          <div class="mem-ring-wrap cpu-ring-wrap">
+            <svg class="mem-ring-svg" viewBox="0 0 100 100">
+              <circle class="mem-ring-track" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="75 25" transform="rotate(135 50 50)"></circle>
+              <circle class="mem-ring-fill cpu-ring-fill" id="adbCpuRingFill" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="0 100" transform="rotate(135 50 50)"></circle>
+            </svg>
+            <div class="mem-ring-label cpu-ring-label"><b id="adbCpuPct">0</b><small>%</small></div>
+          </div>
+          <div class="cpu-main">
+            <div class="cpu-rate-row"><b id="adbCpuRate">0.0%</b></div>
+            <div class="bar cpu-bar"><div class="bar-fill used" id="adbCpuBar" style="width:0%"></div></div>
+          </div>
+        </div>
+        <div class="gauge-foot adb-cpu-foot">
+          <span class="adb-cpu-summary" id="adbCpuSummary">—</span>
+        </div>
+      </div>
+
+      <div class="panel gauge-card perf-card mem-card">
+        <div class="panel-head">
+          <span class="panel-title">
+            <svg class="mem-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <rect x="1.8" y="3.5" width="12.4" height="9" rx="1.2"/>
+              <path d="M4.3 6v4M6.9 6v4M9.5 6v4M11.9 6v4"/>
+            </svg>
+            内存
+          </span>
+        </div>
+        <div class="mem-body">
+          <div class="mem-ring-wrap">
+            <svg class="mem-ring-svg" viewBox="0 0 100 100">
+              <circle class="mem-ring-track" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="75 25" transform="rotate(135 50 50)"></circle>
+              <circle class="mem-ring-fill" id="adbMemRingFill" cx="50" cy="50" r="38" pathLength="100" stroke-dasharray="0 100" transform="rotate(135 50 50)"></circle>
+            </svg>
+            <div class="mem-ring-label"><b id="adbMemPct">0</b><small>%</small></div>
+          </div>
+          <div class="mem-main">
+            <div class="mem-label-row"><b id="adbMemRamPct">0%</b></div>
+            <div class="bar bar-split mem-bar"><div class="bar-fill used" id="adbMemUsed" style="width:0%"></div></div>
+            <div class="mem-use" id="adbMemText">—</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel panel-net">
+        <div class="panel-head net-head">
+          <span class="panel-title">
+            <svg class="net-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <rect x="1.5" y="1.5" width="4" height="4" rx="1"/>
+              <rect x="10.5" y="1.5" width="4" height="4" rx="1"/>
+              <rect x="6" y="10.5" width="4" height="4" rx="1"/>
+              <path d="M5.5 3.5h5M3.5 5.5v5M12.5 5.5v5M8 10.5v-2"/>
+            </svg>
+            网络
+          </span>
+        </div>
+        <div class="net-body">
+          <div class="net-ifrow" id="adbNetIfaceRow">
+            <span class="net-ifname" id="adbNetIface">—</span>
+            <span class="net-speed up"><span class="net-arrow">↑</span><b id="adbNetTx">—</b></span>
+            <span class="net-speed down"><span class="net-arrow">↓</span><b id="adbNetRx">—</b></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel panel-disk">
+        <div class="panel-head">
+          <span class="panel-title">
+            <svg class="disk-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <ellipse cx="8" cy="4.1" rx="5.1" ry="2.1"/>
+              <path d="M2.9 4.1v7.6c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2V4.1"/>
+              <path d="M2.9 8c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2"/>
+            </svg>
+            磁盘
+          </span>
+        </div>
+        <div class="disk-list" id="adbDiskList"><div class="disk-empty">—</div></div>
+      </div>
+
+
+      <div class="panel panel-proc">
+        <div class="panel-head">
+          <span class="panel-title">
+            <svg class="proc-title-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <circle cx="3.2" cy="4" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.2" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.2" cy="12" r="1.1" fill="currentColor" stroke="none"/>
+              <path d="M6.2 4h6.6M6.2 8h6.6M6.2 12h6.6"/>
+            </svg>
+            进程
+            <span class="proc-count" id="adbProcCount">—</span>
+          </span>
+          <div class="head-actions">
+            <button class="mini-btn icon-only" id="adbStatusRefresh" type="button" title="立即刷新设备指标与进程"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.1 8a5.1 5.1 0 1 1-1.45-3.56"/><path d="M13.2 2.6v2.95h-2.95"/></svg></button>
+          </div>
+        </div>
+        <div class="proc-scroll-wrap">
+        <div class="side-proc-head">
+          <table class="proc-table adb-side-proc-table side-proc-head-table">
+            <colgroup><col style="width:60px"><col style="width:78px"><col></colgroup>
+            <thead><tr>
+              <th class="c-pid">PID</th>
+              <th class="c-mem"><button class="proc-sort-btn side-proc-sort" id="adbSideProcSortMem" type="button" title="点击切换内存占用排序">MEM <span id="adbSideProcSortMemInd">▼</span></button></th>
+              <th class="c-cmd">命令</th>
+            </tr></thead>
+          </table>
+        </div>
+        <div class="side-proc-scroll-area">
+        <div class="table-scroll proc-scroll">
+          <table class="proc-table adb-side-proc-table side-proc-body-table">
+            <colgroup><col style="width:60px"><col style="width:78px"><col></colgroup>
+            <tbody id="adbSideProcBody"></tbody>
+          </table>
+          <div class="table-empty" id="adbSideProcEmpty" hidden>—</div>
+        </div>
+        <button class="term-scroll-cap side-proc-cap up" id="adbSideProcCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+        <button class="term-scroll-cap side-proc-cap down" id="adbSideProcCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+        </div>
+        </div>
+      </div>
+    </div>
+
+  </aside>
+
+  <div class="net-ip-tip" id="netIpTip" hidden></div>
+  <div class="net-ip-tip" id="adbNetIpTip" hidden></div>
+  <div class="net-iface-menu" id="netIfaceMenu" hidden></div>
+</main>
+
+ 
+<footer class="statusbar">
+  <span class="st-item"><span class="st-dot" id="stDot"></span><span id="stConn">未连接</span></span>
+  <span class="st-sep"></span>
+  <span class="st-item" id="stMeta">—</span>
+  <span class="st-flex"></span>
+  <span class="st-item">RX <b id="stRx">0 B</b></span>
+  <span class="st-item">TX <b id="stTx">0 B</b></span>
+  <span class="st-sep"></span>
+  <span class="st-item" id="stClock">—</span>
+</footer>
+<div class="win-resize rh-t" data-resize="t"></div>
+<div class="win-resize rh-b" data-resize="b"></div>
+<div class="win-resize rh-l" data-resize="l"></div>
+<div class="win-resize rh-r" data-resize="r"></div>
+<div class="win-resize rh-tl" data-resize="tl"></div>
+<div class="win-resize rh-tr" data-resize="tr"></div>
+<div class="win-resize rh-bl" data-resize="bl"></div>
+<div class="win-resize rh-br" data-resize="br"></div>
+
+ 
+<div class="modal" id="connModal" hidden>
+  <div class="modal-card conn-card">
+    <div class="modal-head">
+      <span class="conn-spinner" id="connSpin" aria-label="连接状态"></span>
+      <b id="connTitle">正在连接</b>
+      <span class="modal-x" id="connX">✕</span>
+    </div>
+    <div class="conn-target" id="connTarget">—</div>
+    <div class="conn-steps" id="connSteps"></div>
+    <div class="conn-error" id="connError" hidden>
+      <div class="conn-err-title">连接失败</div>
+      <div class="conn-err-text" id="connErrText"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="connCopy">复制错误</button>
+      <span class="foot-flex"></span>
+      <button class="mini-btn primary" id="connDismiss">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="renameModal" hidden>
+  <div class="modal-card small">
+    <div class="modal-head"><b>重命名</b><span class="modal-x" id="renameX">✕</span></div>
+    <div class="modal-body">
+      <div class="modal-label" id="renameFrom">—</div>
+      <input class="modal-input" id="renameInput" spellcheck="false" />
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="renameCancel">取消</button>
+      <button class="mini-btn save-btn" id="renameOk" disabled>确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="mkdirModal" hidden>
+  <div class="modal-card small">
+    <div class="modal-head"><b id="mkdirTitle">新建文件夹</b><span class="modal-x" id="mkdirX">✕</span></div>
+    <div class="modal-body">
+      <div class="modal-label" id="mkdirFrom">—</div>
+      <input class="modal-input" id="mkdirInput" spellcheck="false" placeholder="文件夹名称" />
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="mkdirCancel">取消</button>
+      <button class="mini-btn save-btn" id="mkdirOk" disabled>创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="propModal" hidden>
+  <div class="modal-card small">
+    <div class="modal-head"><b>属性</b><span class="modal-x" id="propX">✕</span></div>
+    <div class="prop-grid">
+      <span>路径</span><b id="propPath">—</b>
+      <span>类型</span><b id="propType">—</b>
+      <span>大小</span><b id="propSize">—</b>
+      <span>修改时间</span><b id="propDate">—</b>
+      <span>当前权限</span><b id="propPerm">—</b>
+    </div>
+    <div class="modal-body">
+      <label class="modal-label">修改权限（八进制，如 644 / 755）</label>
+      <input class="modal-input" id="propMode" spellcheck="false" placeholder="755" />
+      <div class="perm-quick" id="permQuick">
+        <div class="perm-quick-head"><span></span><span>读</span><span>写</span><span>执行</span></div>
+        <div class="perm-quick-row">
+          <span>所有者</span>
+          <label class="perm-cell"><input type="checkbox" data-who="u" data-bit="4" aria-label="所有者 读" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="u" data-bit="2" aria-label="所有者 写" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="u" data-bit="1" aria-label="所有者 执行" /><span></span></label>
+        </div>
+        <div class="perm-quick-row">
+          <span>用户组</span>
+          <label class="perm-cell"><input type="checkbox" data-who="g" data-bit="4" aria-label="用户组 读" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="g" data-bit="2" aria-label="用户组 写" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="g" data-bit="1" aria-label="用户组 执行" /><span></span></label>
+        </div>
+        <div class="perm-quick-row">
+          <span>其他</span>
+          <label class="perm-cell"><input type="checkbox" data-who="o" data-bit="4" aria-label="其他 读" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="o" data-bit="2" aria-label="其他 写" /><span></span></label>
+          <label class="perm-cell"><input type="checkbox" data-who="o" data-bit="1" aria-label="其他 执行" /><span></span></label>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="propCancel">取消</button>
+      <button class="mini-btn save-btn" id="propOk" disabled>应用</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="sessModal" hidden>
+  <div class="modal-card sess-card">
+    <div class="modal-head"><b id="sessTitle">添加会话</b><span class="modal-x" id="sessX">✕</span></div>
+    <div class="settings-tabs sess-mode-tabs">
+      <button class="settings-tab sess-mode-tab active" type="button" data-sessmode="ssh">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="7.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.2 13.2h5.6M8 10.4v2.8" stroke="currentColor" stroke-width="1.25"/></svg>
+        SSH
+      </button>
+      <button class="settings-tab sess-mode-tab" type="button" data-sessmode="serial">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 1.8v3M10 1.8v3M4 4.8h8v2.4a4 4 0 0 1-8 0z" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 11.2V14.2" stroke="currentColor" stroke-width="1.25"/></svg>
+        串口
+      </button>
+      <button class="settings-tab sess-mode-tab" type="button" data-sessmode="adb">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="2.2" width="10" height="11.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M6.4 5.2h3.2M5.2 8.2h5.6M5.2 10.8h4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+        ADB
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="sess-pane active" id="sessPaneSsh">
+      <label class="modal-label" for="sessNote">备注</label>
+      <input class="modal-input" id="sessNote" spellcheck="false" autocomplete="off" placeholder="留空则使用 IP 地址" />
+      <label class="modal-label" for="sessHost">主机</label>
+      <div class="sess-host-row">
+        <input class="modal-input" id="sessHost" spellcheck="false" placeholder="IP 或 域名" autocomplete="off" />
+        <span class="sess-port-sep">:</span>
+        <input class="modal-input sess-port" id="sessPort" value="22" inputmode="numeric" autocomplete="off" title="端口" aria-label="端口" />
+      </div>
+      <div class="sess-user-row">
+        <div class="sess-user-col">
+          <label class="modal-label" for="sessUser">用户</label>
+          <input class="modal-input" id="sessUser" value="" spellcheck="false" autocomplete="off" placeholder="root" />
+        </div>
+        <div class="sess-pass-col">
+          <label class="modal-label" for="sessPass">密码</label>
+          <div class="sess-pass-line">
+            <div class="pass-field">
+              <input class="modal-input" id="sessPass" type="password" spellcheck="false" placeholder="SSH 登录密码（可选）" autocomplete="off" />
+              <button class="pass-eye" id="sessPassEye" type="button" title="显示密码" aria-label="显示密码">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path class="eye-open" d="M2.2 12c1.8-3.6 5.3-6 9.8-6s8 2.4 9.8 6c-1.8 3.6-5.3 6-9.8 6s-8-2.4-9.8-6z"/>
+                  <circle class="eye-open" cx="12" cy="12" r="2.6"/>
+                  <path class="eye-slash" d="M4 4l16 16"/>
+                </svg>
+              </button>
+            </div>
+            <button class="mini-btn sess-browse" id="sessKeyBrowse" type="button" title="选择私钥文件">浏览…</button>
+          </div>
+        </div>
+      </div>
+      <div class="sess-key-picked" id="sessKeyRow" hidden>
+        <span class="sess-key-tag">私钥</span>
+        <span class="sess-key-name" id="sessKeyName"></span>
+        <button class="sess-key-clear" id="sessKeyClear" type="button">改用密码</button>
+      </div>
+      <div class="sess-opt-row">
+        <label class="check-row"><input type="checkbox" id="sessProxy" /> <span>加速访问</span></label>
+        <label class="check-row"><input type="checkbox" id="sessRemember" checked /> <span>记住密码</span></label>
+      </div>
+      <input type="hidden" id="sessKey" value="" />
+      <input type="hidden" id="sessAuth" value="password" />
+      </div>
+      <div class="sess-pane" id="sessPaneSerial" hidden>
+        <div>
+          <label class="modal-label" for="asNote">备注</label>
+          <input class="modal-input" id="asNote" maxlength="60" autocomplete="off" placeholder="留空则不显示备注" />
+        </div>
+        <div class="serial-top-pair">
+          <div>
+            <label class="modal-label" for="asPort">串口</label>
+            <div class="as-port-row">
+              <div class="serial-combo" id="asPortCombo">
+                <input class="modal-input" id="asPort" spellcheck="false" autocomplete="off" placeholder="选择串口" readonly aria-haspopup="listbox" aria-expanded="false" />
+                <button class="serial-combo-arrow" id="btnAsPortMenu" type="button" title="选择串口" aria-label="选择串口">
+                  <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+                </button>
+                <div class="serial-port-menu" id="asPortMenu" role="listbox" hidden></div>
+              </div>
+              <button class="mini-btn" id="asScan" type="button" title="重新扫描本机串口">扫描</button>
+            </div>
+          </div>
+          <div>
+            <label class="modal-label" for="asBaud">波特率</label>
+            <div class="serial-combo" id="asBaudCombo">
+              <input class="modal-input" id="asBaud" value="1500000" inputmode="numeric" autocomplete="off" aria-haspopup="listbox" aria-expanded="false" />
+              <button class="serial-combo-arrow" id="btnAsBaudMenu" type="button" title="常用波特率" aria-label="常用波特率">
+                <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+              </button>
+              <div class="serial-port-menu serial-baud-menu as-baud-menu" id="asBaudMenu" role="listbox" hidden></div>
+            </div>
+          </div>
+        </div>
+        <div class="serial-grid">
+          <div>
+            <label class="modal-label" for="asData">数据位</label>
+            <select class="modal-input" id="asData">
+              <option value="5">5</option><option value="6">6</option>
+              <option value="7">7</option><option value="8" selected>8</option>
+            </select>
+          </div>
+          <div>
+            <label class="modal-label" for="asParity">校验</label>
+            <select class="modal-input" id="asParity">
+              <option value="none" selected>无</option><option value="odd">奇</option>
+              <option value="even">偶</option><option value="mark">Mark</option><option value="space">Space</option>
+            </select>
+          </div>
+          <div>
+            <label class="modal-label" for="asStop">停止位</label>
+            <select class="modal-input" id="asStop">
+              <option value="1" selected>1</option><option value="1.5">1.5</option><option value="2">2</option>
+            </select>
+          </div>
+          <div>
+            <label class="modal-label" for="asFlow">流控</label>
+            <select class="modal-input" id="asFlow">
+              <option value="none" selected>无</option><option value="rts">RTS/CTS</option>
+              <option value="xon">XON/XOFF</option>
+            </select>
+          </div>
+          <div>
+            <label class="modal-label" for="asEncoding">编码</label>
+            <select class="modal-input" id="asEncoding">
+              <option value="utf-8" selected>UTF-8</option><option value="gbk">GBK</option>
+              <option value="ascii">ASCII</option><option value="latin1">Latin-1</option>
+            </select>
+          </div>
+          <div>
+            <label class="modal-label" for="asEol">发送行尾</label>
+            <select class="modal-input" id="asEol">
+              <option value="none">无</option><option value="cr">CR</option>
+              <option value="lf">LF</option><option value="crlf" selected>CRLF</option>
+            </select>
+          </div>
+        </div>
+        <div class="sess-opt-row">
+          <label class="check-row"><input type="checkbox" id="asHex" /> <span>HEX 发送/显示</span></label>
+          <label class="check-row"><input type="checkbox" id="asTs" checked /> <span>显示时间戳</span></label>
+          <label class="check-row"><input type="checkbox" id="asEcho" /> <span>本地回显</span></label>
+        </div>
+      </div>
+      <div class="sess-pane adb-sess-pane" id="sessPaneAdb" hidden>
+        <label class="modal-label" for="adbSessNote">备注（可选）</label>
+        <input class="modal-input" id="adbSessNote" maxlength="40" spellcheck="false" autocomplete="off" placeholder="例如 客厅盒子" />
+        <label class="modal-label" for="adbSessIp">设备地址</label>
+        <div class="sess-host-row adb-sess-addr-row">
+          <input class="modal-input" id="adbSessIp" spellcheck="false" autocomplete="off" placeholder="IP 地址，例如 192.168.2.72" />
+          <span class="sess-port-sep">:</span>
+          <input class="modal-input sess-port" id="adbSessPort" value="5555" inputmode="numeric" autocomplete="off" placeholder="5555" title="端口（留空默认 5555）" aria-label="端口" />
+          <button class="mini-btn adb-sess-scan" id="adbSessScan" type="button" title="扫描局域网内的 ADB 设备">扫描</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot sess-foot" id="sessFoot">
+      <button class="mini-btn temp" id="sessTemp" type="button" title="游客访问：直接打开会话，不写入会话列表，关闭窗口后不保留连接信息">游客访问</button>
+      <button class="mini-btn" id="sessTest" type="button">测试连接</button>
+      <button class="mini-btn save-btn" id="sessSave" type="button" disabled>保存配置</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="serialModal" hidden>
+  <div class="modal-card sess-card serial-card">
+    <div class="modal-head"><b id="serialTitle">连接串口</b><span class="modal-x" id="serialX">✕</span></div>
+    <div class="modal-body">
+      <label class="modal-label" for="serialPort">串口</label>
+      <div class="serial-port-row">
+        <div class="serial-combo" id="serialCombo">
+          <input class="modal-input" id="serialPort" spellcheck="false" autocomplete="off" placeholder="COM3" aria-haspopup="listbox" aria-expanded="false" />
+          <button class="serial-combo-arrow" id="btnSerialPortMenu" type="button" title="选择串口" aria-label="选择串口">
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+          </button>
+          <div class="serial-port-menu" id="serialPortMenu" role="listbox" hidden></div>
+        </div>
+        <button class="mini-btn" id="btnSerialRefresh" type="button" title="重新扫描本机串口">刷新</button>
+      </div>
+      <div class="serial-grid">
+        <div>
+          <label class="modal-label" for="serialBaud">波特率</label>
+          <div class="serial-combo" id="serialBaudCombo">
+            <input class="modal-input" id="serialBaud" value="1500000" inputmode="numeric" autocomplete="off" />
+            <button class="serial-combo-arrow" id="btnSerialBaudMenu" type="button" title="常用波特率" aria-label="常用波特率">
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+            </button>
+            <div class="serial-port-menu serial-baud-menu" id="serialBaudMenu" role="listbox" hidden></div>
+          </div>
+        </div>
+        <div>
+          <label class="modal-label" for="serialData">数据位</label>
+          <select class="modal-input" id="serialData">
+            <option value="5">5</option><option value="6">6</option>
+            <option value="7">7</option><option value="8" selected>8</option>
+          </select>
+        </div>
+        <div>
+          <label class="modal-label" for="serialParity">校验</label>
+          <select class="modal-input" id="serialParity">
+            <option value="none" selected>无</option><option value="odd">奇</option>
+            <option value="even">偶</option><option value="mark">Mark</option><option value="space">Space</option>
+          </select>
+        </div>
+        <div>
+          <label class="modal-label" for="serialStop">停止位</label>
+          <select class="modal-input" id="serialStop">
+            <option value="1" selected>1</option><option value="1.5">1.5</option><option value="2">2</option>
+          </select>
+        </div>
+      </div>
+      <div class="serial-grid three">
+        <div>
+          <label class="modal-label" for="serialEncoding">编码</label>
+          <select class="modal-input" id="serialEncoding">
+            <option value="utf-8" selected>UTF-8</option><option value="gbk">GBK</option>
+            <option value="ascii">ASCII</option><option value="latin1">Latin-1</option>
+          </select>
+        </div>
+        <div>
+          <label class="modal-label" for="serialEolModal">行尾</label>
+          <select class="modal-input" id="serialEolModal">
+            <option value="none">无行尾</option><option value="cr">CR</option>
+            <option value="lf">LF</option><option value="crlf" selected>CRLF</option>
+          </select>
+        </div>
+        <div>
+          <label class="modal-label" for="serialFlow">流控</label>
+          <select class="modal-input" id="serialFlow">
+            <option value="none" selected>无</option><option value="rts">RTS/CTS</option>
+            <option value="xon">XON/XOFF</option>
+          </select>
+        </div>
+      </div>
+      <div class="sess-opt-row serial-opts">
+        <label class="check-row"><input type="checkbox" id="serialOptHex" /> <span>HEX 发送 / 显示</span></label>
+        <label class="check-row"><input type="checkbox" id="serialOptTs" checked /> <span>时间戳</span></label>
+        <label class="check-row"><input type="checkbox" id="serialOptEcho" /> <span>本地回显</span></label>
+      </div>
+      <div class="modal-hint">串口直接使用本机 COM 端口，参数需与设备一致；同一端口同时只能被一个程序占用。</div>
+      <div class="modal-hint" id="serialScanHint">正在扫描本机串口…</div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-flex"></span>
+      <button class="mini-btn" id="serialCancel" type="button">取消</button>
+      <button class="mini-btn primary" id="serialOk" type="button">连接</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="adbModal" hidden>
+  <div class="modal-card adb-add-card">
+    <div class="modal-head"><b id="adbModalTitle">添加 ADB 设备</b><span class="modal-x" id="adbModalX">✕</span></div>
+    <div class="modal-body adb-add-body">
+      <div class="adb-add-field">
+        <label class="modal-label" for="adbAddr">设备地址</label>
+        <input class="modal-input" id="adbAddr" spellcheck="false" autocomplete="off" placeholder="IP:端口，例如 192.168.2.72:5555（USB 设备可直接连接，无需添加）" />
+      </div>
+      <div class="adb-add-field">
+        <label class="modal-label" for="adbNote">备注（可选）</label>
+        <input class="modal-input" id="adbNote" spellcheck="false" autocomplete="off" placeholder="例如 客厅盒子" maxlength="40" />
+      </div>
+      <div class="adb-add-find">
+        <div class="adb-add-find-head">
+          <span class="modal-label" style="margin:0">查找局域网设备</span>
+          <button class="mini-btn" id="adbFindBtn" type="button">扫描 5555 端口</button>
+        </div>
+        <div class="adb-add-find-list" id="adbFindList"><div class="adb-add-find-empty">点击「扫描」自动发现同一局域网内开启 ADB 的设备。</div></div>
+      </div>
+    </div>
+    <div class="modal-foot adb-add-foot">
+      <button class="mini-btn" id="adbCancel" type="button">取消</button>
+      <button class="mini-btn primary" id="adbSave" type="button">保存并连接</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="manageModal" hidden>
+  <div class="modal-card manage-card">
+    <div class="modal-head"><b>会话管理</b><span class="modal-x" id="manageX">✕</span></div>
+    <div class="settings-tabs manage-tabs">
+      <button class="settings-tab manage-tab active" type="button" data-manage-mode="ssh">SSH 会话 <span class="manage-tab-count" id="manageSshCount">0</span></button>
+      <button class="settings-tab manage-tab" type="button" data-manage-mode="serial">串口 <span class="manage-tab-count" id="manageSerialCount">0</span></button>
+      <button class="settings-tab manage-tab" type="button" data-manage-mode="adb">ADB 设备 <span class="manage-tab-count" id="manageAdbCount">0</span></button>
+      <button class="settings-tab manage-tab" type="button" data-manage-mode="script">预设脚本 <span class="manage-tab-count" id="manageScriptCount">0</span></button>
+    </div>
+    <div class="modal-body manage-body">
+      <div class="manage-toolbar">
+        <label class="manage-all"><input type="checkbox" class="manage-check" id="manageAll" />全选</label>
+        <span class="manage-count" id="manageCount">已选 0 项</span>
+        <span class="foot-flex"></span>
+
+      </div>
+      <div class="manage-list" id="manageList"></div>
+      <div class="manage-list" id="manageScriptList" hidden></div>
+    </div>
+    <div class="modal-foot manage-foot">
+      <button class="mini-btn danger manage-foot-del" id="manageDelete" type="button" disabled>删除选中</button>
+      <button class="mini-btn" id="manageScriptAdd" type="button" hidden>＋ 新建脚本</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="scriptModal" hidden>
+  <div class="modal-card script-card">
+    <div class="modal-head"><b id="scriptModalTitle">新建脚本</b><span class="modal-x" id="scriptModalX">✕</span></div>
+    <div class="modal-body script-body">
+      <div class="script-field">
+        <label class="modal-label" for="scriptName">名称</label>
+        <input class="modal-input" id="scriptName" spellcheck="false" autocomplete="off" placeholder="留空则采用默认的脚本名称" maxlength="40" />
+      </div>
+      <div class="script-field script-field-grow">
+        <label class="modal-label" for="scriptBody">脚本内容（Shell）</label>
+        <textarea class="modal-input script-area" id="scriptBody" spellcheck="false" placeholder="输入命令，或多行 Shell 脚本…"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-flex"></span>
+      <button class="mini-btn save-btn" id="scriptOk" type="button" disabled>保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="dlModal" hidden>
+  <div class="modal-card dl-card">
+    <div class="modal-head"><b>设置</b><span class="modal-x" id="dlX">✕</span></div>
+    <div class="settings-tabs">
+      <button class="settings-tab active" type="button" data-pane="system">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.4 4.2h11.2M2.4 8h11.2M2.4 11.8h11.2" stroke="currentColor" stroke-width="1.25"/><circle cx="5.4" cy="4.2" r="1.7" fill="currentColor"/><circle cx="10.6" cy="8" r="1.7" fill="currentColor"/><circle cx="7.2" cy="11.8" r="1.7" fill="currentColor"/></svg>
+        系统
+      </button>
+      <button class="settings-tab" type="button" data-pane="api">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.2 9.8L9.8 6.2M5.1 11.4l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.4-2.4a2.4 2.4 0 0 1 3.4 0M10.9 4.6l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.4 2.4a2.4 2.4 0 0 1-3.4 0" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+        API
+      </button>
+      <button class="settings-tab" type="button" data-pane="shortcuts">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="4.2" width="12.4" height="7.6" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M3.8 6.4h.01M6 6.4h.01M8.2 6.4h.01M10.4 6.4h.01M12.2 6.4h.01M4.8 9.5h6.4" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
+        快捷
+      </button>
+      <button class="settings-tab" type="button" data-pane="theme">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        主题
+      </button>
+      <button class="settings-tab" type="button" data-pane="vault">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3.4" y="7" width="9.2" height="6.1" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.25"/><circle cx="8" cy="10" r="1.1" fill="currentColor"/></svg>
+        仓库
+      </button>
+      <button class="settings-tab" type="button" data-pane="proxy">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.2 8h11.6M8 2c2 1.8 2 10.2 0 12M8 2c-2 1.8-2 10.2 0 12" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
+        代理
+      </button>
+      <button class="settings-tab" type="button" data-pane="language">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.4 3.2h6.2M5.5 2v1.4c0 3.2-1.6 5.4-3.1 6.6M3.1 5.1h4.9M9.6 13.8l2.5-5.8 2.5 5.8M10.7 11.6h2.8" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+        语言
+      </button>
+      <button class="settings-tab" type="button" data-pane="about">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7.2v4M8 4.4h.01" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>
+        关于
+      </button>
+    </div>
+    <div class="modal-body settings-body">
+      <div class="settings-pane active" data-pane="system">
+        <div class="settings-section">
+          <div class="settings-title">下载保存</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <label class="modal-label" for="dlBase">下载根目录</label>
+              <div class="dl-path-row">
+                <input class="modal-input" id="dlBase" spellcheck="false" placeholder="留空使用系统下载目录" />
+                <button class="mini-btn" id="dlBrowse" type="button">浏览…</button>
+                <button class="mini-btn" id="dlReset" type="button">系统默认</button>
+              </div>
+              <div class="modal-hint">点「浏览…」可直接选择保存目录，无需手动输入路径。</div>
+            </div>
+            <div class="settings-row">
+              <div class="dl-options">
+                <label class="check-row"><input type="checkbox" id="dlByIp" /> <span>按 IP 建立子文件夹</span></label>
+                <label class="check-row"><input type="checkbox" id="dlByTime" /> <span>按时间戳建立子文件夹</span></label>
+                <label class="check-row"><input type="checkbox" id="dlAsk" /> <span>每次下载前询问保存目录</span></label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="dl-preview">
+                <span class="dl-preview-label">下次保存示例</span>
+                <code id="dlPreview">—</code>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">卡片排序</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="proxy-type-row card-sort-row" role="radiogroup" aria-label="卡片排序方式">
+                <label class="proxy-type-option">
+                  <input type="radio" name="cardSortChoice" value="custom" checked />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">自定义排序</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="cardSortChoice" value="added" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">按添加日期</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="cardSortChoice" value="opened" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">按最后打开时间</span>
+                </label>
+              </div>
+              <div class="modal-hint">「自定义排序」可直接拖拽卡片调整顺序；其余两种方式按时间从新到旧自动排序，拖拽排序暂停。</div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">初始化</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-danger-row">
+                <div class="settings-danger-copy">
+                  <div class="modal-hint">清除会话卡片、设置、密码校验和缓存，恢复到首次运行状态；不会删除程序文件和日志。</div>
+                </div>
+                <button class="mini-btn danger" id="btnResetWebView" type="button">初始化</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="vault" hidden>
+        <div class="settings-section">
+          <div class="settings-title">仓库密码</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="vault-settings-row">
+                <div class="vault-settings-copy">
+                  <div class="vault-settings-name">保护已保存卡片的密码</div>
+                  <div class="modal-hint">查看已保存卡片密码前需验证；临时会话无需验证。API 永远不能读取已保存密码。</div>
+                </div>
+                <button class="mini-btn" id="btnVaultChange" type="button">修改密码</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">加密备份</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="backup-hero">
+                <span class="backup-shield" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="21" height="21"><path d="M12 3l7 2.8v5.2c0 4.3-3 7.9-7 9.4-4-1.5-7-5.1-7-9.4V5.8z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.2 11.8l2 2 3.8-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                </span>
+                <div class="vault-settings-copy">
+                  <div class="vault-settings-name">导出 / 导入全部数据</div>
+                  <div class="modal-hint">包含 SSH 会话及已记住的密码、串口配置、快捷命令、下载与代理设置。备份文件使用仓库密码加密，不再单独设置备份密码。</div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="backup-actions">
+                <button class="mini-btn" id="btnBackupExport" type="button">导出备份</button>
+                <button class="mini-btn" id="btnBackupImport" type="button">导入备份</button>
+              </div>
+              <div class="modal-hint">导出时自动沿用仓库密码；导入旧备份时，输入那份备份导出时使用的密码。</div>
+            </div>
+            <div class="settings-row">
+              <div class="backup-status" id="backupStatus">
+                <div class="backup-status-empty">尚未导出或导入备份</div>
+              </div>
+              <div class="modal-hint">导入会覆盖本机当前的会话与设置；仓库密码本身不会被覆盖。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="api" hidden>
+        <div class="settings-section">
+          <div class="settings-title">本地接口</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-head">
+                <div class="api-head-copy">
+                  <div class="api-name">允许 AI 与脚本读取本程序信息</div>
+                  <div class="modal-hint">仅绑定回环地址 127.0.0.1，不对外网开放。</div>
+                </div>
+                <label class="switch" title="开启 / 关闭本地接口"><input type="checkbox" id="apiEnabled" /><span class="switch-track"></span></label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="api-kv"><span>接口地址</span><code id="apiBase">—</code></div>
+              <div class="api-kv"><span>访问令牌</span><code id="apiToken">—</code></div>
+              <div class="api-btns">
+                <button class="mini-btn" id="apiCopyBase" type="button">复制地址</button>
+                <button class="mini-btn" id="apiCopyToken" type="button">复制令牌</button>
+                <button class="mini-btn" id="apiRotate" type="button">重置令牌</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">权限范围</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-perm-groups">
+                <div class="api-perm-group">
+                  <div class="api-perm-group-head">
+                    <span class="api-perm-badge ssh">SSH</span>
+                    <span class="api-perm-group-name">SSH 会话</span>
+                  </div>
+                  <div class="api-perm-grid">
+                    <label class="check-row"><input type="checkbox" id="apiPermView" /> <span>查看信息</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermCommand" /> <span>发送命令</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermControl" /> <span>断开连接</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermReconnect" /> <span>重新连接</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermCreate" /> <span>新建会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermOpen" /> <span>打开会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermDelete" /> <span>删除会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermResetPass" /> <span>重置密码</span></label>
+                  </div>
+                </div>
+                <div class="api-perm-group">
+                  <div class="api-perm-group-head">
+                    <span class="api-perm-badge serial">COM</span>
+                    <span class="api-perm-group-name">串口会话</span>
+                  </div>
+                  <div class="api-perm-grid">
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialView" /> <span>查看信息</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialCommand" /> <span>发送指令</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialClearLog" /> <span>清空日志</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialControl" /> <span>关闭串口</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialReconnect" /> <span>重新连接</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialCreate" /> <span>新建会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialOpen" /> <span>打开会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermSerialDelete" /> <span>删除会话</span></label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">接口一览</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-list">
+                <div class="api-item"><code>GET /api/state</code><span>完整状态：会话、终端片段、串口、卡片（按已授权类型过滤）</span></div>
+                <div class="api-item"><code>GET /api/sessions</code><span>会话列表</span></div>
+                <div class="api-item"><code>GET /api/serial</code><span>串口状态与端口</span></div>
+                <div class="api-item"><code>GET /api/terminal?no=1</code><span>指定 SSH / 串口会话的终端文本</span></div>
+                <div class="api-item"><code>GET /api/action</code><span>待执行动作与最近回执</span></div>
+                <div class="api-item"><code>POST /api/action</code><span>发送命令 / 串口发指令 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码</span></div>
+              </div>
+              <div class="modal-hint">认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。响应不含已保存凭据。</div>
+            </div>
+            <div class="settings-row">
+              <div class="api-copyall">
+                <span class="modal-hint">包含地址、令牌、权限和接口说明，可直接粘贴给 AI</span>
+                <button class="mini-btn" id="apiCopyAll" type="button">一键复制</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">MCP</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-kv"><span>MCP 地址</span><code id="apiMcp">—</code></div>
+              <div class="api-btns">
+                <button class="mini-btn" id="apiCopyMcpUrl" type="button">复制地址</button>
+                <button class="mini-btn" id="apiCopyMcpConfig" type="button">复制 MCP 配置</button>
+              </div>
+              <div class="modal-hint">MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口控制、会话管理与密码重置。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="shortcuts" hidden>
+        <div class="settings-section">
+          <div class="settings-title">键盘快捷键</div>
+          <div class="settings-card">
+            <div class="settings-row shortcut-wrap">
+              <div class="shortcut-list" id="shortcutList"></div>
+              <div class="shortcut-note">点击右侧输入框后按下新的组合键即可修改；<b>Esc</b> 取消，<b>Backspace</b> 恢复该项默认。快捷键需包含 Ctrl / Alt / Shift 或为 F1–F12。</div>
+            </div>
+            <div class="settings-row shortcut-foot-row">
+              <span class="shortcut-note">修改后立即生效并保存在本机。</span>
+              <button class="mini-btn" id="shortcutReset" type="button">恢复默认</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="theme" hidden>
+        <div class="settings-section">
+          <div class="settings-title">主题</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="modal-label">主题模式</div>
+              <div class="theme-choice-row theme-choice-four" id="themeChoiceRow" role="radiogroup" aria-label="主题模式">
+                <label class="theme-choice">
+                  <input type="radio" name="themeChoice" value="dark" />
+                  <span>深色</span>
+                </label>
+                <label class="theme-choice">
+                  <input type="radio" name="themeChoice" value="light" />
+                  <span>浅色</span>
+                </label>
+                <label class="theme-choice">
+                  <input type="radio" name="themeChoice" value="glass" />
+                  <span>毛玻璃</span>
+                </label>
+                <label class="theme-choice">
+                  <input type="radio" name="themeChoice" value="system" />
+                  <span>跟随系统</span>
+                </label>
+              </div>
+              <div class="modal-hint">毛玻璃模式使用半透明面板；背景壁纸只在该模式下显示。</div>
+            </div>
+            <div class="settings-row">
+              <div class="wallpaper-head">
+                <div class="wallpaper-copy">
+                  <div class="modal-label">强调色</div>
+                  <div class="wallpaper-name">用于按钮、焦点、连接状态和终端滚动条</div>
+                </div>
+                <button class="mini-btn" id="accentReset" type="button">跟随主题</button>
+              </div>
+              <div class="accent-row" id="accentRow" role="radiogroup" aria-label="强调色">
+                <button class="accent-swatch active" type="button" data-accent="" title="跟随主题"><span>自动</span></button>
+                <button class="accent-swatch" type="button" data-accent="#36d17c" title="青绿"><span></span></button>
+                <button class="accent-swatch" type="button" data-accent="#4c8dff" title="湖蓝"><span></span></button>
+                <button class="accent-swatch" type="button" data-accent="#b8a3ff" title="雾紫"><span></span></button>
+                <button class="accent-swatch" type="button" data-accent="#ff8a4c" title="琥珀"><span></span></button>
+                <button class="accent-swatch" type="button" data-accent="#ff5f8f" title="珊瑚"><span></span></button>
+                <label class="accent-custom" title="自定义强调色">
+                  <input type="color" id="accentCustom" value="#36d17c" aria-label="自定义强调色" />
+                  <span>自定义</span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="modal-label">界面圆角</div>
+              <div class="segment-row" id="radiusRow" role="radiogroup" aria-label="界面圆角">
+                <button class="segment-btn" type="button" data-radius="4">4 px</button>
+                <button class="segment-btn active" type="button" data-radius="8">8 px</button>
+                <button class="segment-btn" type="button" data-radius="12">12 px</button>
+                <button class="segment-btn" type="button" data-radius="16">16 px</button>
+              </div>
+              <div class="modal-hint">统一调整卡片、弹窗、输入框和按钮的圆角，连接状态胶囊保持原样。</div>
+            </div>
+            <div class="settings-row">
+              <div class="modal-label">界面密度</div>
+              <div class="segment-row" id="densityRow" role="radiogroup" aria-label="界面密度">
+                <button class="segment-btn" type="button" data-density="compact">紧凑</button>
+                <button class="segment-btn active" type="button" data-density="standard">标准</button>
+                <button class="segment-btn" type="button" data-density="comfortable">宽松</button>
+              </div>
+              <div class="modal-hint">只调整卡片与设置项的垂直间距，不改变控件高度和终端字号。</div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">终端</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="modal-label">终端字号</div>
+              <div class="term-font-line">
+                <input class="term-font-range" id="termFontSize" type="range" min="11" max="20" step="1" value="14" aria-label="终端字号" />
+                <span class="term-font-val" id="termFontSizeVal">14 px</span>
+              </div>
+              <div class="modal-hint">同时作用于 SSH 与 COM 终端，修改后立即生效。</div>
+            </div>
+            <div class="settings-row">
+              <div class="modal-label">光标样式</div>
+              <div class="proxy-type-row cursor-style-row" id="termCursorRow" role="radiogroup" aria-label="终端光标样式">
+                <label class="proxy-type-option">
+                  <input type="radio" name="termCursorStyle" value="bar" checked />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">竖线</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="termCursorStyle" value="block" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">方块</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="termCursorStyle" value="underline" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">下划线</span>
+                </label>
+                <label class="check-row cursor-blink-row"><input type="checkbox" id="termCursorBlink" checked /> <span>光标闪烁</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">背景</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="wallpaper-head glass-alpha-head">
+                <div class="wallpaper-copy">
+                  <div class="modal-label">面板透明度</div>
+                  <div class="wallpaper-name">越高越透，背景壁纸越清晰</div>
+                </div>
+                <div class="glass-alpha-val" id="glassAlphaVal">60%</div>
+              </div>
+              <input class="glass-alpha-range" id="glassAlpha" type="range" min="25" max="100" step="1" value="60" aria-label="毛玻璃面板透明度" />
+              <div class="modal-hint">只影响毛玻璃模式；会同步调整面板、卡片、菜单、弹窗和终端的透光程度。</div>
+            </div>
+            <div class="settings-row">
+              <div class="wallpaper-head">
+                <div class="wallpaper-copy">
+                  <div class="modal-label">背景壁纸</div>
+                  <div class="wallpaper-name" id="wallpaperName">纯色磨砂（默认）</div>
+                </div>
+                <div class="wallpaper-actions">
+                  <button class="mini-btn" id="wallpaperPick" type="button">选择图片</button>
+                  <button class="mini-btn" id="wallpaperClear" type="button">恢复纯色</button>
+                </div>
+              </div>
+              <div class="wallpaper-preview empty" id="wallpaperPreview"><span>纯色磨砂</span></div>
+              <div class="modal-hint">支持 JPG / PNG / WebP。图片会压缩后保存在本机，不会上传。</div>
+              <input type="file" id="wallpaperFile" accept="image/png,image/jpeg,image/webp,image/*" hidden />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="language" hidden>
+        <div class="settings-section">
+          <div class="settings-title">语言</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="modal-label">界面语言</div>
+              <div class="language-row" id="languageRow" role="radiogroup" aria-label="界面语言">
+                <label class="language-option">
+                  <input type="radio" name="uiLanguage" value="zh-Hans" checked />
+                  <span class="language-code">简</span>
+                  <span class="language-copy"><b>简体中文</b><em>Chinese (Simplified)</em></span>
+                </label>
+                <label class="language-option">
+                  <input type="radio" name="uiLanguage" value="zh-Hant" />
+                  <span class="language-code">繁</span>
+                  <span class="language-copy"><b>中文繁體</b><em>Chinese (Traditional)</em></span>
+                </label>
+                <label class="language-option">
+                  <input type="radio" name="uiLanguage" value="en" />
+                  <span class="language-code">EN</span>
+                  <span class="language-copy"><b>English</b><em>English</em></span>
+                </label>
+              </div>
+              <div class="modal-hint">切换后立即生效并保存在本机。终端输出和会话备注不会被翻译。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="about" hidden>
+        <div class="settings-card about-card">
+          <div class="about-hero">
+            <span class="about-mark" aria-hidden="true">
+              <img src="/app-icon.png" alt="" draggable="false">
+            </span>
+            <div class="about-title-wrap">
+              <div class="about-name">ONLYLINK</div>
+              <div class="about-sub">SSH / 串口一体化桌面终端</div>
+            </div>
+            <img class="about-avatar" id="aboutAvatar" alt="ONLYLINK" draggable="false" hidden />
+          </div>
+          <div class="about-meta">
+            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V6.0</b></div>
+            <div class="about-meta-row"><span>功能实现</span><b>豆包 AI</b></div>
+            <div class="about-meta-row"><span>测试人员</span><b>ONLY</b></div>
+            <div class="about-meta-row"><span>项目地址</span><a class="about-link" id="aboutRepo" href="https://github.com/Onlyoooooo/onlylink" title="https://github.com/Onlyoooooo/onlylink">https://github.com/Onlyoooooo/onlylink</a></div>
+          </div>
+        </div>
+        <div class="about-update" id="aboutUpdate">
+          <button class="mini-btn save-btn" id="btnUpdateCheck" type="button">版本更新</button>
+        </div>
+      </div>
+      <div class="settings-pane" data-pane="proxy" hidden>
+        <div class="settings-section">
+          <div class="settings-title">代理服务器</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="modal-label">类型</div>
+              <div class="proxy-type-row" id="proxyTypeRow" role="radiogroup" aria-label="代理类型">
+                <label class="proxy-type-option">
+                  <input type="radio" name="proxyTypeChoice" value="none" checked />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">不使用代理</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="proxyTypeChoice" value="http" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">HTTP</span>
+                </label>
+                <label class="proxy-type-option">
+                  <input type="radio" name="proxyTypeChoice" value="socks5" />
+                  <span class="proxy-type-radio"></span>
+                  <span class="proxy-type-text">SOCKS5</span>
+                </label>
+              </div>
+              <input type="hidden" id="proxyType" value="none" />
+            </div>
+            <div class="settings-row">
+              <label class="modal-label" for="proxyHost">服务器</label>
+              <div class="proxy-host-row">
+                <input class="modal-input" id="proxyHost" spellcheck="false" placeholder="代理服务器 IP 或域名" />
+                <span class="sess-port-sep">:</span>
+                <input class="modal-input proxy-port" id="proxyPort" inputmode="numeric" placeholder="端口" aria-label="端口" />
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="proxy-grid proxy-auth">
+                <div>
+                  <label class="modal-label" for="proxyUser">用户名</label>
+                  <input class="modal-input" id="proxyUser" spellcheck="false" placeholder="可选" />
+                </div>
+                <div>
+                  <label class="modal-label" for="proxyPass">密码</label>
+                  <div class="proxy-pass-line">
+                    <div class="pass-field">
+                      <input class="modal-input" id="proxyPass" type="password" spellcheck="false" placeholder="可选" />
+                      <button class="pass-eye" id="proxyPassEye" type="button" title="显示密码" aria-label="显示密码">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path class="eye-open" d="M2.2 12c1.8-3.6 5.3-6 9.8-6s8 2.4 9.8 6c-1.8 3.6-5.3 6-9.8 6s-8-2.4-9.8-6z"/>
+                          <circle class="eye-open" cx="12" cy="12" r="2.6"/>
+                          <path class="eye-slash" d="M4 4l16 16"/>
+                        </svg>
+                      </button>
+                    </div>
+                    <button class="mini-btn proxy-test" id="proxyTest" type="button">测试</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="modal-hint">支持 HTTP CONNECT 和 SOCKS5；只有会话开启「加速访问」时才会使用。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot center" id="settingsFoot">
+      <button class="mini-btn save-btn" id="dlSave" type="button" disabled>保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="dlAskModal" hidden>
+  <div class="modal-card small">
+    <div class="modal-head"><b>选择保存目录</b><span class="modal-x" id="dlAskX">✕</span></div>
+    <div class="modal-body">
+      <div class="modal-label" id="dlAskName">—</div>
+      <label class="modal-label" for="dlAskPath">保存到本机目录</label>
+      <div class="dl-path-row">
+        <input class="modal-input" id="dlAskPath" spellcheck="false" />
+        <button class="mini-btn" id="dlAskBrowse" type="button">浏览…</button>
+      </div>
+      <div class="modal-hint">目录不存在会自动创建。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="dlAskCancel">取消</button>
+      <button class="mini-btn" id="dlAskOk">保存并下载</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="saveAskModal" hidden>
+  <div class="modal-card small">
+    <div class="modal-head"><b>文件有未保存的修改</b></div>
+    <div class="modal-body">
+      <div class="modal-label" id="saveAskText">—</div>
+      <div class="modal-hint save-warn">关闭后会丢失本文件未保存的内容。</div>
+    </div>
+    <div class="modal-foot save-ask-foot">
+      <button class="mini-btn" id="saveAskCancel">取消</button>
+      <button class="mini-btn" id="saveAskDiscard">不保存</button>
+      <button class="mini-btn" id="saveAskSave">保存并关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="updateModal" hidden>
+  <div class="modal-card update-card">
+    <div class="modal-head"><b id="updateTitle">发现新版本</b><span class="modal-x" id="updateX">✕</span></div>
+    <div class="modal-body">
+      <div class="update-flow"><span id="updateFrom">V6.0</span><i>→</i><span class="update-new" id="updateTo">V6.0</span></div>
+      <div class="update-prog" id="updateProg" hidden>
+        <div class="update-bar"><i id="updateBar"></i></div>
+        <div class="update-stat"><span id="updatePct">0%</span><span id="updateSpeed"></span></div>
+      </div>
+      <div class="update-msg" id="updateMsg" hidden>下载完成，请重启更新</div>
+    </div>
+    <div class="modal-foot update-foot">
+      <button class="mini-btn" id="updateGo" type="button">立即下载</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="vaultModal" hidden>
+  <div class="modal-card vault-card">
+    <div class="modal-head"><b id="vaultTitle">仓库密码</b><span class="modal-x" id="vaultX">✕</span></div>
+    <div class="modal-body vault-body">
+      <div class="vault-field" id="vaultOldWrap">
+        <label class="modal-label" for="vaultOld" id="vaultOldLabel">仓库密码</label>
+        <input class="modal-input" id="vaultOld" type="password" spellcheck="false" autocomplete="off" placeholder="" />
+      </div>
+      <div class="vault-field" id="vaultNewWrap">
+        <label class="modal-label" for="vaultNew">新仓库密码</label>
+        <input class="modal-input" id="vaultNew" type="password" spellcheck="false" autocomplete="new-password" placeholder="至少 6 位" />
+        <label class="modal-label" for="vaultConfirm">确认新密码</label>
+        <input class="modal-input" id="vaultConfirm" type="password" spellcheck="false" autocomplete="new-password" placeholder="再次输入新密码" />
+      </div>
+      <div class="vault-error" id="vaultError" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="vaultCancel" type="button">取消</button>
+      <button class="mini-btn" id="vaultOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="backupPassModal" hidden>
+  <div class="modal-card vault-card backup-pass-card">
+    <div class="modal-head"><b id="backupPassTitle">导入备份</b><span class="modal-x" id="backupPassX">✕</span></div>
+    <div class="modal-body vault-body">
+      <div class="modal-hint" id="backupPassDesc">输入这份备份导出时使用的密码。新版备份沿用仓库密码，旧备份使用当时的备份密码。</div>
+      <div class="vault-field">
+        <label class="modal-label" for="backupPass1">备份密码</label>
+        <div class="pass-field">
+          <input class="modal-input" id="backupPass1" type="password" spellcheck="false" autocomplete="current-password" placeholder="输入备份密码" />
+          <button class="pass-eye" id="backupPass1Eye" type="button" title="显示密码" aria-label="显示密码">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="eye-open" d="M2.2 12c1.8-3.6 5.3-6 9.8-6s8 2.4 9.8 6c-1.8 3.6-5.3 6-9.8 6s-8-2.4-9.8-6z"/>
+              <circle class="eye-open" cx="12" cy="12" r="2.6"/>
+              <path class="eye-slash" d="M4 4l16 16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="vault-field" id="backupPassConfirmWrap" hidden>
+        <label class="modal-label" for="backupPass2">确认密码</label>
+        <div class="pass-field">
+          <input class="modal-input" id="backupPass2" type="password" spellcheck="false" autocomplete="new-password" placeholder="再次输入备份密码" />
+          <button class="pass-eye" id="backupPass2Eye" type="button" title="显示密码" aria-label="显示密码">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="eye-open" d="M2.2 12c1.8-3.6 5.3-6 9.8-6s8 2.4 9.8 6c-1.8 3.6-5.3 6-9.8 6s-8-2.4-9.8-6z"/>
+              <circle class="eye-open" cx="12" cy="12" r="2.6"/>
+              <path class="eye-slash" d="M4 4l16 16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-hint" id="backupPassHint" hidden>备份密码只用于解密这份文件，不会保存到本机。</div>
+      <div class="vault-error" id="backupPassError" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="backupPassCancel" type="button">取消</button>
+      <button class="mini-btn" id="backupPassOk" type="button">解密并导入</button>
+    </div>
+  </div>
+</div>
+<input type="file" id="backupFileInput" hidden accept=".slbak,.sshlinkbak,.txt,.json,application/octet-stream" />
+
+<div class="modal" id="confirmModal" hidden>
+  <div class="modal-card confirm-card">
+    <div class="modal-head">
+      <span class="confirm-mark" id="confirmMark">!</span>
+      <b id="confirmTitle">确认操作</b>
+      <span class="modal-x" id="confirmX">✕</span>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-text" id="confirmText">—</div>
+      <div class="confirm-sub" id="confirmSub">此操作不可撤销。</div>
+    </div>
+    <div class="modal-foot confirm-foot">
+      <button class="mini-btn" id="confirmCancel" type="button">取消</button>
+      <button class="mini-btn danger" id="confirmOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="sqModal" hidden>
+  <div class="modal-card sq-card">
+    <div class="modal-head">
+      <b>预设命令</b>
+      <span class="modal-x" id="sqX">✕</span>
+    </div>
+    <div class="modal-body">
+      <div class="sq-head"><span></span><span>名称</span><span>命令</span><span>排序</span></div>
+      <div class="sq-list" id="sqList"></div>
+      <div class="sq-hint-box modal-hint">串口会话里的「快捷」按钮：单击发送第一条，长按回到本页。命令支持 <b>^C</b>（Ctrl+C）、<b>\x03</b>、<b>\r</b>、<b>\n</b> 这类写法。</div>
+    </div>
+    <div class="modal-foot sq-foot">
+      <button class="mini-btn" id="sqAdd" type="button">＋ 添加</button>
+      <button class="mini-btn save-btn" id="sqSave" type="button" disabled>保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="closeAppModal" hidden>
+  <div class="modal-card confirm-card">
+    <div class="modal-head">
+      <span class="confirm-mark danger">!</span>
+      <b>关闭应用</b>
+      <span class="modal-x" id="closeAppX">✕</span>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-text">确定要关闭吗？</div>
+      <div class="confirm-sub">当前所有远程连接将会断开。</div>
+    </div>
+    <div class="modal-foot confirm-foot">
+      <button class="mini-btn" id="closeAppCancel" type="button">取消</button>
+      <button class="mini-btn danger" id="closeAppOk" type="button">退出</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="upConflictModal" hidden>
+  <div class="modal-card confirm-card">
+    <div class="modal-head">
+      <span class="confirm-mark">!</span>
+      <b>文件已存在</b>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-text" id="upConflictText">目标目录中已有同名文件</div>
+      <div class="confirm-sub" id="upConflictSub">请选择如何处理这个文件。</div>
+    </div>
+    <div class="modal-foot confirm-foot">
+      <button class="mini-btn" id="upConflictCancel" type="button">取消上传</button>
+      <button class="mini-btn" id="upConflictSkip" type="button">跳过</button>
+      <button class="mini-btn danger" id="upConflictOverwrite" type="button">覆盖</button>
+    </div>
+  </div>
+</div>
+
+<div class="ctx-menu" id="ctxMenu" hidden></div>
+
+<button class="term-copy-fab" id="termCopyFab" type="button" hidden title="复制选中内容">复制</button>
+<div class="term-sel-handles" id="termSelHandles" hidden>
+  <span class="term-sel-handle start" id="termSelStart" data-edge="start" title="拖动调整选中起点"></span>
+  <span class="term-sel-handle end" id="termSelEnd" data-edge="end" title="拖动调整选中终点"></span>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/fit.js"></script>
+<script src="/vendor/cm/codemirror.min.js"></script>
+<script src="/vendor/cm/shell.min.js"></script>
+<script src="/vendor/cm/python.min.js"></script>
+<script src="/vendor/cm/javascript.min.js"></script>
+<script src="/vendor/cm/clike.min.js"></script>
+<script src="/vendor/cm/css.min.js"></script>
+<script src="/vendor/cm/xml.min.js"></script>
+<script src="/vendor/cm/yaml.min.js"></script>
+<script src="/vendor/cm/markdown.min.js"></script>
+<script src="/seal.min.js"></script>
+<script src="/adb-i18n.js"></script>
+<script src="/app.js"></script>
+<script src="/adb-workspace.js"></script>
+<script src="/adb-main.js"></script>
+</body>
+</html>
+

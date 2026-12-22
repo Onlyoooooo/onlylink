@@ -1,0 +1,72 @@
+.session-list#sessionList{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);column-gap:14px}
+.adb-col-acts{margin-left:auto;display:flex;align-items:center;gap:2px;flex:0 0 auto}
+.adb-col-acts .mini-btn{height:22px;padding:0 7px;font-size:11px;line-height:1}
+.adb-head-btn{
+  width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;box-shadow:none;outline:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--text-faint);font-family:inherit;font-size:14px;font-weight:600;line-height:1;cursor:pointer;
+  transition:color .14s ease,transform .12s ease;
+}
+.adb-head-btn:hover{color:var(--accent);background:transparent}
+.adb-head-btn:active{transform:scale(.92)}
+.adb-head-find svg{width:14px;height:14px;display:block;flex:0 0 auto}
+.session-col-empty.adb-empty{display:flex;flex-direction:column;align-items:center;gap:4px;line-height:1.6}
+.adb-empty-find{
+  width:46px;height:46px;padding:0;margin-bottom:2px;border:0;border-radius:0;background:transparent;box-shadow:none;outline:none;
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  color:var(--text-faint);transition:color .14s ease,transform .12s ease;
+}
+.adb-empty-find svg{width:30px;height:30px;display:block;flex:0 0 auto;transition:transform .14s ease}
+.adb-empty-find:hover{color:var(--accent);background:transparent}
+.adb-empty-find:hover svg{transform:scale(1.07)}
+.adb-empty-find:active{transform:scale(.93)}
+.adb-empty-title{font-size:var(--font-body);color:var(--text-faint)}
+.adb-empty-find.is-finding,.adb-head-find.is-finding{color:var(--accent)}
+.adb-empty-find,.adb-head-find{position:relative;overflow:visible}
+.adb-empty-find.is-finding svg,.adb-head-find.is-finding svg{animation:none}
+.adb-empty-find.is-finding::before,.adb-empty-find.is-finding::after,
+.adb-head-find.is-finding::before,.adb-head-find.is-finding::after{
+  content:"";position:absolute;left:50%;top:50%;border-radius:50%;
+  border:1.6px solid currentColor;pointer-events:none;
+  width:34px;height:34px;
+  transform:translate(-50%,-50%) scale(.2);opacity:0;
+  animation:adbFindDrop 1.45s cubic-bezier(.22,.61,.36,1) infinite;
+}
+.adb-head-find.is-finding::before,.adb-head-find.is-finding::after{width:16px;height:16px;border-width:1.2px}
+.adb-empty-find.is-finding::after,.adb-head-find.is-finding::after{animation-delay:.72s}
+@keyframes adbFindDrop{
+  0%{transform:translate(-50%,-50%) scale(.2);opacity:.9}
+  65%{opacity:.32}
+  100%{transform:translate(-50%,-50%) scale(1.9);opacity:0}
+}
+.session-card.adb-session-card{cursor:pointer}
+.session-card.adb-session-card:hover{border-color:var(--accent-line);box-shadow:var(--card-shadow),0 0 0 1px var(--accent-soft)}
+.session-card.adb-session-card.online{border-color:var(--accent-line)}
+.session-auth.adb-tag{color:var(--text-faint);border-color:var(--border-soft)}
+.session-auth.adb-tag.on{color:var(--green);border-color:var(--green)}
+.session-auth.adb-tag.warn{color:var(--amber);border-color:var(--amber)}
+
+.layout.adb-shell-mode{grid-template-columns:minmax(0,1fr) !important}
+.layout.adb-shell-mode > .panel-tree,
+.layout.adb-shell-mode > .tree-splitter,
+.layout.adb-shell-mode > .side-col,
+.layout.adb-shell-mode .file-splitter,
+.layout.adb-shell-mode .bottom-dock,
+.layout.adb-shell-mode .panel-edit{display:none !important}
+.layout.adb-shell-mode > .center-col{width:auto;min-width:0}
+
+.adb-add-card{width:560px;max-width:92vw}
+.adb-add-body{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.adb-add-field{display:flex;flex-direction:column;gap:6px}
+.adb-add-field .modal-input{width:100%}
+.adb-add-find{border:1px solid var(--border);border-radius:7px;padding:10px 12px;background:var(--panel-2)}
+.adb-add-find-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.adb-add-find-list{margin-top:8px;max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.adb-add-find-empty{font-size:12px;color:var(--text-faint);padding:8px 2px;line-height:1.6}
+.adb-find-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:5px}
+.adb-find-row:hover{background:var(--accent-soft)}
+.adb-spacer{flex:1 1 auto}
+.adb-add-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px}
+.adb-sess-hint{font-size:11.5px;color:var(--text-faint);line-height:1.6}
+.adb-spin{display:inline-block;width:10px;height:10px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:adbSpin .8s linear infinite;vertical-align:-1px}
+@keyframes adbSpin{to{transform:rotate(360deg)}}

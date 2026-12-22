@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<title>ONLYLINK · ADB</title>
+<link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/vendor/xterm.css" />
+<link rel="stylesheet" href="/adb.css" />
+</head>
+<body class="adb-body">
+<header class="topbar adb-topbar" id="adbTitlebar">
+  <div class="brand">
+    <span class="brand-mark"><img src="/app-icon.png" alt="" draggable="false"></span>
+    <span class="brand-name">ONLYLINK</span>
+    <span class="brand-ver">ADB</span>
+    <span class="adb-dev-chip">
+      <span class="adb-dev-dot" id="topDevDot"></span>
+      <b id="topDevice">正在读取设备…</b>
+      <span class="adb-dev-serial" id="topSerial"></span>
+    </span>
+  </div>
+  <div class="topbar-right">
+    <div class="win-ctl">
+      <button class="win-btn" id="winMin" title="最小化"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button class="win-btn" id="winMax" title="最大化 / 还原"><svg viewBox="0 0 12 12" width="11" height="11"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button class="win-btn close" id="winClose" title="关闭"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    </div>
+  </div>
+</header>
+
+<div class="adb-tabsbar">
+  <nav class="adb-tabs" role="tablist">
+    <button class="adb-tab active" data-tab="remote" type="button">设备总览</button>
+    <button class="adb-tab" data-tab="shell" type="button">ADB Shell</button>
+    <button class="adb-tab" data-tab="files" type="button">文件管理</button>
+    <button class="adb-tab" data-tab="apps" type="button">应用管理</button>
+    <button class="adb-tab" data-tab="procs" type="button">进程管理</button>
+    <button class="adb-tab" data-tab="partitions" type="button">分区管理</button>
+  </nav>
+</div>
+
+<main class="adb-main">
+  <section class="adb-pane adb-pane-shell" data-pane="shell">
+    <div class="adb-shell-head">
+      <div class="adb-h">ADB Shell <span class="adb-spacer"></span><span class="adb-sub" id="shellState">未连接</span><button class="adb-btn small" id="shellCopy" type="button" title="复制选中内容；未选中时复制全部">复制</button><button class="adb-btn small" id="shellClear" type="button" title="清屏">清屏</button><button class="adb-btn small" id="shellReconnect" type="button">重连</button></div>
+    </div>
+    <div class="adb-shell-body">
+      <div class="adb-shell-term" id="shellTerm"></div>
+      <button class="term-scroll-cap adb-shell-cap up" id="shellCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+      <button class="term-scroll-cap adb-shell-cap down" id="shellCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+      <button class="adb-shell-copyfab" id="shellCopyFab" type="button" hidden>复制</button>
+      <div class="adb-shell-pop" id="shellCmdPop" hidden></div>
+    </div>
+    <div class="adb-shell-bar">
+      <span class="adb-shell-prompt">$</span>
+      <input class="adb-shell-input" id="shellCmdInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 发送" />
+      <button class="adb-btn small" id="shellCmdHist" type="button" title="历史命令">历史</button>
+      <button class="adb-btn small" id="shellCmdQuick" type="button" title="常用命令">快捷</button>
+    </div>
+  </section>
+
+  <section class="adb-pane" data-pane="files">
+    <div class="adb-row">
+      <button class="adb-btn small" id="fileUp" type="button">↑ 上级</button>
+      <input class="adb-input mono grow" id="filePath" spellcheck="false" autocomplete="off" placeholder="/" />
+      <button class="adb-btn" id="fileGo" type="button">转到</button>
+      <button class="adb-btn" id="fileRefresh" type="button">刷新</button>
+      <button class="adb-btn" id="fileNewFile" type="button">新建文件</button>
+      <button class="adb-btn" id="fileMkdir" type="button">新建文件夹</button>
+      <button class="adb-btn primary" id="fileUpload" type="button">上传文件</button>
+    </div>
+    <div class="adb-fs">
+      <div class="adb-fs-head">
+        <button class="adb-fs-sort" data-fs-sort="name" type="button">名称<span class="adb-sort-ind"></span></button>
+        <button class="adb-fs-sort" data-fs-sort="size" type="button">大小<span class="adb-sort-ind"></span></button>
+        <button class="adb-fs-sort" data-fs-sort="date" type="button">修改日期<span class="adb-sort-ind"></span></button>
+        <span>权限</span>
+      </div>
+      <div class="adb-fs-body-wrap">
+        <div class="adb-fs-body" id="fileBody"></div>
+        <button class="term-scroll-cap up" id="fileCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+        <button class="term-scroll-cap down" id="fileCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+      </div>
+    </div>
+    <div class="adb-sub" id="fileStatus">—</div>
+  </section>
+
+  <section class="adb-pane" data-pane="apps">
+    <div class="adb-row adb-apps-bar">
+      <span class="adb-search-wrap adb-apps-search-wrap">
+        <input class="adb-input adb-apps-search" id="appSearch" spellcheck="false" autocomplete="off" placeholder="搜索应用名称 / 包名 / 路径" />
+        <button class="adb-search-clear" id="appSearchClear" type="button" title="清空搜索" aria-label="清空搜索" hidden>×</button>
+      </span>
+      <div class="app-filter-group" id="appFilter" role="tablist" aria-label="应用筛选">
+        <button class="app-filter-btn active" type="button" data-filter="all" role="tab" aria-selected="true">全部应用<span class="app-filter-count">—</span></button>
+        <button class="app-filter-btn" type="button" data-filter="user" role="tab" aria-selected="false">第三方应用<span class="app-filter-count">—</span></button>
+        <button class="app-filter-btn" type="button" data-filter="system" role="tab" aria-selected="false">系统应用<span class="app-filter-count">—</span></button>
+        <button class="app-filter-btn" type="button" data-filter="frozen" role="tab" aria-selected="false">已冻结<span class="app-filter-count">—</span></button>
+      </div>
+      <span class="adb-sub adb-apps-count" id="appCount" hidden></span>
+      <button class="adb-btn" id="appInstall" type="button" title="支持选择多个 APK 或文件夹批量安装">安装 APK</button>
+      <button class="adb-btn adb-apps-refresh" id="appRefresh" type="button">刷新</button>
+    </div>
+    <div class="app-list-wrap">
+      <div class="app-list-shell" id="appListShell">
+        <div class="app-list" id="appList"></div>
+      </div>
+      <button class="term-scroll-cap up" id="appCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+      <button class="term-scroll-cap down" id="appCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+    </div>
+  </section>
+
+  <section class="adb-pane" data-pane="procs">
+    <div class="adb-row">
+      <button class="adb-btn" id="procRefresh" type="button">刷新</button>
+      <label class="adb-radio-row"><input type="checkbox" id="procAuto" checked /> 自动刷新</label>
+      <span class="adb-search-wrap" style="flex:0 0 240px;width:240px">
+        <input class="adb-input" id="procSearch" spellcheck="false" autocomplete="off" placeholder="搜索进程名 / PID / 用户" />
+        <button class="adb-search-clear" id="procSearchClear" type="button" title="清空搜索" aria-label="清空搜索" hidden>×</button>
+      </span>
+      <span class="adb-spacer"></span>
+      <span class="adb-sub" id="procCount"></span>
+    </div>
+    <div class="adb-table-shell table-tall">
+      <div class="adb-table-head">
+        <table class="adb-table" id="procHeadTable">
+          <colgroup><col style="width:24%"><col style="width:30%"><col style="width:78px"><col style="width:96px"><col style="width:118px"><col style="width:62px"></colgroup>
+          <thead><tr><th>应用名称</th><th>应用包名</th><th>PID</th><th>用户</th><th><button class="proc-sort-btn" id="procSortMem" type="button" title="点击切换内存占用排序">内存 RSS <span id="procSortMemInd">▼</span></button></th><th>操作</th></tr></thead>
+        </table>
+      </div>
+      <div class="adb-table-body-wrap">
+        <div class="adb-table-wrap adb-body-wrap" id="procScroll">
+          <table class="adb-table adb-body-table" id="procBodyTable">
+            <colgroup><col style="width:24%"><col style="width:30%"><col style="width:78px"><col style="width:96px"><col style="width:118px"><col style="width:62px"></colgroup>
+            <tbody id="procBody"></tbody>
+          </table>
+        </div>
+        <button class="term-scroll-cap up" id="procCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+        <button class="term-scroll-cap down" id="procCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="adb-pane adb-pane-remote active" data-pane="remote">
+    <div class="adb-remote">
+      <div class="adb-remote-stage-wrap" id="remoteWrapHost">
+        <div class="adb-remote-stage" id="remoteWrap">
+          <img id="remoteSnap" alt="" draggable="false" hidden />
+          <img id="remoteImg" alt="设备封面" draggable="false" hidden />
+          <div class="adb-remote-placeholder" id="remotePlaceholder">
+            <div class="rp-phone">
+              <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="17" y="5" width="30" height="54" rx="5"/><path d="M27 10.5h10M29 54.5h6"/></svg>
+            </div>
+            <div class="adb-remote-hint" id="remoteHint">正在读取设备封面…</div>
+          </div>
+          <div class="adb-remote-choices" id="remoteChoices">
+            <button class="adb-remote-choice" id="remotePlay" type="button" title="内嵌" aria-label="内嵌">
+              <span class="choice-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.4v13.2L19.2 12z"/></svg></span>
+              <span class="choice-txt">内嵌</span>
+            </button>
+            <button class="adb-remote-choice" id="remotePlayDetach" type="button" title="全屏" aria-label="全屏">
+              <span class="choice-ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M6.4 8h4.2M8.9 6.2L10.7 8 8.9 9.8"/></svg></span>
+              <span class="choice-txt">全屏</span>
+            </button>
+          </div>
+          <div class="adb-remote-loading" id="remoteLoading" hidden>
+            <span class="adb-remote-loading-spin" aria-hidden="true"></span>
+            <span class="adb-remote-loading-txt" id="remoteLoadingTxt">正在连接投屏…</span>
+          </div>
+        </div>
+      </div>
+      <div class="adb-card adb-remote-pad-card">
+        <div class="adb-remote-pad-layout">
+          <div class="adb-pad adb-remote-shell">
+            <div class="remote-head">
+              <button class="remote-key remote-power" data-key="26" type="button" title="电源" aria-label="电源"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2v5.6"/><path d="M4.8 4.5a4.8 4.8 0 1 0 6.4 0"/></svg></button>
+              <span class="remote-head-fill remote-lat" id="remoteLatencyText"></span>
+              <button class="remote-key remote-mute" data-key="164" type="button" title="静音" aria-label="静音"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6.2h2.2l2.8-2.4v8.4L4.6 9.8H2.4z"/><path d="M10.2 6.2l3.4 3.6M13.6 6.2l-3.4 3.6"/></svg></button>
+            </div>
+            <div class="remote-core">
+              <div class="remote-vol">
+                <button class="remote-key" data-key="24" type="button" title="音量加" aria-label="音量加"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h2.2l2.6-2.4v8.8L4.2 10H2z"/><path d="M9.2 6.1a2.8 2.8 0 0 1 0 3.8"/><path d="M11.2 4.4a5.2 5.2 0 0 1 0 7.2"/></svg></button>
+                <button class="remote-key" data-key="25" type="button" title="音量减" aria-label="音量减"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h2.2l2.6-2.4v8.8L4.2 10H2z"/><path d="M9.2 6.1a2.8 2.8 0 0 1 0 3.8"/><path d="M9.4 8h3.6"/></svg></button>
+              </div>
+              <div class="remote-dpad">
+                <button class="rp-dir rp-up" data-key="19" type="button" title="上" aria-label="上"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 9.6L8 5.4l4.2 4.2"/></svg></button>
+                <button class="rp-dir rp-left" data-key="21" type="button" title="左" aria-label="左"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 3.8L5.4 8l4.2 4.2"/></svg></button>
+                <button class="rp-ok" data-key="23" type="button" title="确定" aria-label="确定"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.6" fill="currentColor" stroke="none"/></svg></button>
+                <button class="rp-dir rp-right" data-key="22" type="button" title="右" aria-label="右"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 3.8L10.6 8l-4.2 4.2"/></svg></button>
+                <button class="rp-dir rp-down" data-key="20" type="button" title="下" aria-label="下"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 6.4L8 10.6l4.2-4.2"/></svg></button>
+              </div>
+              <div class="remote-extra">
+                <button class="remote-key" data-key="187" type="button" title="多任务" aria-label="多任务"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><path d="M8 3v10"/></svg></button>
+                <button class="remote-key" data-key="85" type="button" title="播放 / 暂停" aria-label="播放 / 暂停"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.4v9.2L12 8z" fill="currentColor" stroke="none"/></svg></button>
+              </div>
+            </div>
+            <div class="remote-nav">
+              <button class="remote-key" data-key="82" type="button" title="菜单" aria-label="菜单"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.4h10M3 8h10M3 11.6h10"/></svg></button>
+              <button class="remote-key" data-key="3" type="button" title="主页" aria-label="主页"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 7.4L8 2.8l5.4 4.6"/><path d="M4.2 6.4v6.4h7.6V6.4"/><path d="M6.6 12.8V9.4h2.8v3.4"/></svg></button>
+              <button class="remote-key" data-key="4" type="button" title="返回" aria-label="返回"><svg class="remote-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 3.2L4.6 8l4.8 4.8"/><path d="M4.8 8h7.2"/></svg></button>
+            </div>
+          </div>
+          <div class="adb-remote-ctrls">
+            <div class="adb-remote-start-row" id="remoteStartRow">
+              <button class="adb-start-round primary" id="remoteStart" type="button" title="启动投屏" aria-label="启动投屏">
+                <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 5.6v12.8L19 12z" fill="currentColor"/></svg>
+                <span class="adb-start-txt">启动投屏</span>
+              </button>
+              <div class="adb-start-split" id="remoteSplit">
+                <button class="adb-split-top" id="remoteWindow" type="button" title="全屏" aria-label="全屏">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6V2.4H6M10 2.4h3.6V6M13.6 10v3.6H10M6 13.6H2.4V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span class="adb-split-win" id="remoteWindowText">全屏</span>
+                </button>
+                <button class="adb-split-bot" id="remoteStopCast" type="button" title="停止投屏" aria-label="停止">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4" fill="currentColor"/></svg>
+                  <span class="adb-split-win">停止</span>
+                </button>
+              </div>
+            </div>
+            <div class="adb-remote-mini-acts">
+              <button class="adb-btn small" id="remoteRefresh" type="button" title="重新读取设备封面">刷新</button>
+              <button class="adb-btn small" id="remoteRecord" type="button" title="开始录屏">录屏</button>
+              <button class="adb-btn small" id="remoteShot" type="button" title="复制当前屏幕截图到剪切板">截图</button>
+            </div>
+            <label class="adb-remote-opt adb-remote-quality" title="投屏画质，修改后自动重新投屏">
+              <span class="adb-opt-badge"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.2 1.8l1.7 3.7 4 .5-3 2.8.8 4-3.5-2-3.5 2 .8-4-3-2.8 4-.5z" fill="currentColor"/></svg>画质</span>
+              <select class="adb-select" id="remoteQuality">
+                <option value="4">流畅</option>
+                <option value="8">标准</option>
+                <option value="20" selected>高清</option>
+                <option value="40">超清</option>
+                <option value="60">原画</option>
+              </select>
+            </label>
+            <label class="adb-remote-opt adb-remote-res" title="投屏分辨率，修改后自动重新投屏">
+              <span class="adb-opt-badge"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3.2" width="12" height="9.6" rx="1.6"/><path d="M5.2 6.2h2.2v3.6M9.2 6.2h2v3.6M4.2 12.8h7.6" stroke-linecap="round"/></svg>分辨率</span>
+              <select class="adb-select" id="remoteMaxSize">
+                <option value="0">原始分辨率</option>
+                <option value="2560">2560 · 极致</option>
+                <option value="1920" selected>1920 · 超清</option>
+                <option value="1600">1600 · 高清</option>
+                <option value="1280">1280 · 标准</option>
+                <option value="1024">1024 · 均衡</option>
+                <option value="960">960 · 流畅</option>
+                <option value="800">800 · 轻量</option>
+                <option value="720">720 · 省流</option>
+                <option value="640">640 · 极速</option>
+                <option value="480">480 · 低带宽</option>
+              </select>
+            </label>
+          </div>
+          <div class="adb-remote-side">
+            <div class="current-app-card remote-current-app">
+              <div class="adb-h">当前应用 <span class="adb-spacer"></span><span class="adb-sub" id="fgMeta">实时监测前台应用</span><button class="adb-btn small icon-only" id="fgRefresh" type="button" title="刷新当前应用" aria-label="刷新当前应用"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 8a5.1 5.1 0 1 1-1.45-3.56"/><path d="M13.2 2.6v2.95h-2.95"/></svg></button></div>
+              <div class="adb-fg-now" id="fgNow" title="双击查看应用详情">
+                <div class="adb-fg-icon" id="fgIcon"></div>
+                <div class="adb-fg-main">
+                  <div class="adb-fg-name" id="fgName">—</div>
+                  <div class="adb-fg-pkg mono" id="fgPkg">—</div>
+                  <div class="adb-fg-sub"><span id="fgAct" title=""></span><span id="fgSince"></span></div>
+                </div>
+              </div>
+              <div class="adb-fg-history">
+                <div class="adb-fg-h-title"><span>运行记录</span><span class="adb-sub" id="fgHistCount"></span><span class="adb-spacer"></span><button class="adb-btn small" id="fgMore" type="button">更多</button></div>
+                <div class="adb-fg-hist-list" id="fgHistory"><div class="adb-empty">等待读取…</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="adb-pane" data-pane="partitions">
+    <div class="adb-row">
+      <button class="adb-btn" id="partRefresh" type="button">刷新分区</button>
+      <span class="adb-sub" id="partRoot"></span>
+      <span class="adb-spacer"></span>
+      <button class="adb-btn danger" id="backupWhole" type="button">整盘 eMMC 备份</button>
+    </div>
+    <div class="adb-row">
+      <span class="adb-sub" style="flex:0 0 auto">备份目录</span>
+      <input class="adb-input mono grow" id="backupDir" spellcheck="false" autocomplete="off" placeholder="留空则使用 文档\ONLYLINK\adb-backups\<序列号>" />
+      <button class="adb-btn" id="backupPickDir" type="button">选择目录</button>
+    </div>
+    <div class="adb-table-wrap adb-part-table">
+      <table class="adb-table">
+        <thead><tr><th style="width:160px">分区名称</th><th style="width:26%">设备路径</th><th style="width:120px">大小</th><th style="width:100px">操作</th></tr></thead>
+        <tbody id="partBody"></tbody>
+      </table>
+    </div>
+    <div class="adb-card" id="jobCard" hidden>
+      <div class="adb-h">备份任务</div>
+      <div id="jobList"><div class="adb-empty">暂无备份任务</div></div>
+    </div>
+    <div class="adb-card adb-emmc-card">
+      <div class="adb-h">eMMC 健康 <span class="adb-spacer"></span><span class="adb-sub">只读检测</span></div>
+      <div id="ovEmmc"></div>
+    </div>
+  </section>
+
+</main>
+
+<div class="modal" id="dlgMask" hidden>
+  <div class="modal-card confirm-card">
+    <div class="modal-head">
+      <span class="confirm-mark" id="dlgMark">!</span>
+      <b id="dlgTitle">提示</b>
+      <span class="modal-x" id="dlgX">✕</span>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-text" id="dlgText"></div>
+      <input class="modal-input" id="dlgInput" hidden />
+    </div>
+    <div class="modal-foot confirm-foot">
+      <button class="mini-btn" id="dlgCancel" type="button">取消</button>
+      <button class="mini-btn" id="dlgOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="backupMask" hidden>
+  <div class="modal-card adb-backup-card">
+    <div class="modal-head">
+      <b id="backupTitle">新建备份</b>
+      <span class="modal-x" id="backupX">✕</span>
+    </div>
+    <div class="modal-body">
+      <div class="confirm-text" id="backupInfo"></div>
+      <label class="modal-label" for="backupPathInput">备份目录</label>
+      <div class="adb-path-row">
+        <input class="modal-input mono grow" id="backupPathInput" spellcheck="false" autocomplete="off" placeholder="留空则使用默认目录" />
+        <button class="mini-btn" id="backupPathBrowse" type="button">选择目录</button>
+      </div>
+      <div class="adb-field-note">可手动输入或选择任意本地路径；留空则保存到文档目录下的 ONLYLINK 备份文件夹。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="backupCancel" type="button">取消</button>
+      <button class="mini-btn" id="backupConfirm" type="button">开始备份</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="recMask" hidden>
+  <div class="modal-card adb-backup-card">
+    <div class="modal-head">
+      <b>录屏已结束</b>
+      <span class="modal-x" id="recX">✕</span>
+    </div>
+    <div class="modal-body">
+      <div class="confirm-text" id="recInfo"></div>
+      <label class="modal-label" for="recPathInput">保存目录</label>
+      <div class="adb-path-row">
+        <input class="modal-input mono grow" id="recPathInput" spellcheck="false" autocomplete="off" placeholder="选择或输入保存目录" />
+        <button class="mini-btn" id="recPathBrowse" type="button">选择目录</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="recDiscard" type="button">不保存</button>
+      <button class="mini-btn" id="recSave" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="scrcpyMask" hidden>
+  <div class="modal-card scrcpy-card">
+    <div class="modal-head">
+      <b>启动 scrcpy 投屏</b>
+      <span class="modal-x" id="scX">✕</span>
+    </div>
+    <div class="modal-body">
+      <label class="modal-label" for="scQuality">画质</label>
+      <select class="modal-input" id="scQuality">
+        <option value="4">流畅 · 4 Mbps</option>
+        <option value="8">标准 · 8 Mbps</option>
+        <option value="20" selected>高清 · 20 Mbps</option>
+        <option value="40">超清 · 40 Mbps</option>
+        <option value="60">原画 · 60 Mbps</option>
+      </select>
+      <label class="modal-label" for="scMaxSize">最大分辨率</label>
+      <select class="modal-input" id="scMaxSize">
+        <option value="0">原始分辨率</option>
+        <option value="2560">2560</option>
+        <option value="1920" selected>1920</option>
+        <option value="1600">1600</option>
+        <option value="1280">1280</option>
+        <option value="1024">1024</option>
+        <option value="960">960</option>
+        <option value="800">800</option>
+        <option value="720">720</option>
+        <option value="640">640</option>
+        <option value="480">480</option>
+      </select>
+      <div class="sess-opt-row">
+        <label class="check-row"><input type="checkbox" id="scStayAwake" /> <span>投屏期间保持唤醒</span></label>
+        <label class="check-row"><input type="checkbox" id="scScreenOff" /> <span>投屏时关闭设备屏幕</span></label>
+        <label class="check-row"><input type="checkbox" id="scAudio" checked /> <span>输出设备声音</span></label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="mini-btn" id="scCancel" type="button">取消</button>
+      <button class="mini-btn" id="scStart" type="button">启动</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="fgHistMask" hidden>
+  <div class="modal-card adb-hist-card">
+    <div class="modal-head">
+      <b>运行记录 <span class="adb-head-sub" id="fgHistModalCount"></span></b>
+      <span class="modal-x" id="fgHistClose">✕</span>
+    </div>
+    <div class="modal-body adb-hist-body">
+      <div class="adb-fg-hist-list adb-hist-full" id="fgHistFull"></div>
+    </div>
+  </div>
+</div>
+<div class="modal" id="appDetailMask" hidden>
+  <div class="modal-card adb-detail-card">
+    <div class="modal-head">
+      <b>应用详情 <span class="adb-head-sub" id="appDetailTitle"></span></b>
+      <span class="modal-x" id="appDetailClose">✕</span>
+    </div>
+    <div class="modal-body adb-detail-body">
+      <div class="adb-app-detail" id="appDetail"></div>
+    </div>
+    <div class="modal-foot adb-detail-foot" id="appDetailFoot" hidden></div>
+  </div>
+</div>
+
+<div class="modal" id="procInfoMask" hidden>
+  <div class="modal-card adb-proc-card">
+    <div class="modal-head">
+      <b>进程详情 <span class="adb-head-sub" id="procInfoTitle"></span></b>
+      <span class="modal-x" id="procInfoClose">✕</span>
+    </div>
+    <div class="modal-body adb-detail-body">
+      <div class="adb-app-detail" id="procInfoBody"></div>
+    </div>
+    <div class="modal-foot adb-detail-foot" id="procInfoFoot" hidden></div>
+  </div>
+</div>
+
+<div class="adb-toast" id="adbToast" hidden></div>
+
+<div class="win-resize rh-t" data-resize="t"></div>
+<div class="win-resize rh-b" data-resize="b"></div>
+<div class="win-resize rh-l" data-resize="l"></div>
+<div class="win-resize rh-r" data-resize="r"></div>
+<div class="win-resize rh-tl" data-resize="tl"></div>
+<div class="win-resize rh-tr" data-resize="tr"></div>
+<div class="win-resize rh-bl" data-resize="bl"></div>
+<div class="win-resize rh-br" data-resize="br"></div>
+
+<script src="/adb-i18n.js"></script>
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/fit.js"></script>
+<script src="/adb-hl.js"></script>
+<script src="/adb.js"></script>
+</body>
+</html>
