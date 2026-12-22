@@ -129,8 +129,8 @@ fn flow_of(s: &str) -> FlowControl {
     }
 }
 
-fn run(mut cfg: SerialCfg, rx: Receiver<Cmd>, out: UnboundedSender<String>) {
-    let builder = serialport::new(&cfg.port, cfg.baud)
+fn port_builder(cfg: &SerialCfg) -> serialport::SerialPortBuilder {
+    serialport::new(&cfg.port, cfg.baud)
         .data_bits(match cfg.data_bits {
             5 => DataBits::Five,
             6 => DataBits::Six,
@@ -140,8 +140,40 @@ fn run(mut cfg: SerialCfg, rx: Receiver<Cmd>, out: UnboundedSender<String>) {
         .parity(parity_of(&cfg.parity))
         .stop_bits(stop_of(&cfg.stop))
         .flow_control(flow_of(&cfg.flow))
-        .timeout(Duration::from_millis(8));
-    let mut port = match builder.open() {
+        .timeout(Duration::from_millis(8))
+}
+
+fn transient_open_error(e: &serialport::Error) -> bool {
+    let msg = e.to_string().to_ascii_lowercase();
+    msg.contains("拒绝访问")
+        || msg.contains("access is denied")
+        || msg.contains("access denied")
+        || msg.contains("permission denied")
+        || msg.contains("being used by another process")
+        || msg.contains("另一个程序正在使用")
+}
+
+fn open_port(cfg: &SerialCfg, rx: &Receiver<Cmd>) -> Result<Box<dyn serialport::SerialPort>, serialport::Error> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(900);
+    loop {
+        match port_builder(cfg).open() {
+            Ok(port) => return Ok(port),
+            Err(e) => {
+                let cancelled = matches!(
+                    rx.try_recv(),
+                    Ok(Cmd::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected)
+                );
+                if cancelled || !transient_open_error(&e) || std::time::Instant::now() >= deadline {
+                    return Err(e);
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+fn run(mut cfg: SerialCfg, rx: Receiver<Cmd>, out: UnboundedSender<String>) {
+    let mut port = match open_port(&cfg, &rx) {
         Ok(p) => p,
         Err(e) => {
             send(

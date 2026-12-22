@@ -4794,6 +4794,8 @@ function toggleSerialTopOption(key){
 function toggleSerialConnection(){
   const s = (active && active.kind === 'serial') ? active : (active && active.serialView && active.serialPane ? active.serialPane : null);
   if (!s) return;
+  if (s.serialRestartTimer){ clearTimeout(s.serialRestartTimer); s.serialRestartTimer = null; }
+  s.serialRestartSeq = (s.serialRestartSeq || 0) + 1;
   if (s.mode === 'live' || s.mode === 'connecting'){
     s.serialManualStop = true;
     s.serialAutoRetry = false;
@@ -4824,15 +4826,27 @@ function serialRestart(s, text){
   s.serialManualStop = false;
   s.serialAutoRetry = false;
   cancelSerialReconnect(s);
+  if (s.serialRestartTimer){ clearTimeout(s.serialRestartTimer); s.serialRestartTimer = null; }
+  const seq = (s.serialRestartSeq || 0) + 1;
+  s.serialRestartSeq = seq;
   if (s.ws){
     try { wsSend(s, {t:'disconnect'}); } catch(e){}
     const old = s.ws;
     s.ws = null;
     s.wsReady = false;
+    s.connGen = (s.connGen || 0) + 1;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onerror = null;
+    old.onclose = null;
     try { old.close(); } catch(e){}
   }
   setMode(s, 'connecting', text || '正在重新打开串口');
-  openWS(s, serialOpenPayload(s));
+  s.serialRestartTimer = setTimeout(()=>{
+    s.serialRestartTimer = null;
+    if (s.closed || s.serialRestartSeq !== seq || s.mode !== 'connecting' || s.ws) return;
+    openWS(s, serialOpenPayload(s));
+  }, 120);
 }
 const SERIAL_TOP_DEFS = {
   baud:{title:'波特率', en:'BAUD'},
