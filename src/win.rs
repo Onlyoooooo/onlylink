@@ -14,7 +14,7 @@ use wry::{WebContext, WebViewBuilder};
 #[cfg(windows)]
 use wry::WebViewBuilderExtWindows;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, Ellipse, EndPaint, FillRect, Arc, GetDC, GetDeviceCaps, GetStockObject, InvalidateRect, ReleaseDC, SelectObject, SetBkMode,
@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindow, IsWindowVisible,
-    GetWindowRect, HWND_MESSAGE, IsIconic, IsZoomed, LoadIconW, LoadImageW, PostMessageW, IsWindow, GetParent,
+    GetWindowRect, HWND_MESSAGE, IsIconic, IsZoomed, LoadIconW, LoadImageW, PostMessageW, IsWindow,
     RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, DestroyWindow, SetTimer,
     PostQuitMessage, LoadCursorW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, WNDCLASSW, DI_NORMAL, GWLP_WNDPROC,
@@ -701,7 +701,7 @@ pub fn run(port: u16, ctl: std::sync::Arc<WindowCtl>) {
     )
     .ok();
     let window = WindowBuilder::new()
-        .with_title("ONLYLINK V6.0")
+        .with_title("ONLYLINK V7.0")
         .with_window_icon(icon)
         .with_decorations(false)
         .with_visible(false)
@@ -963,17 +963,6 @@ pub fn aux_action(id: &str, action: &str) -> bool {
             _ => false,
         }
     }
-}
-
-fn pad_url_enc(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
 }
 
 pub fn open_scrcpy_pad(id: &str, serial: &str) -> bool {
@@ -1426,18 +1415,8 @@ fn run_pad_window(_port: u16, id: String, serial: String) {
     aux_wins().lock().unwrap().remove(&id);
 }
 
-#[derive(Clone, Copy)]
-struct DetachState {
-    hwnd: isize,
-    visible: bool,
-}
-
-static DETACH_STATES: OnceLock<Mutex<HashMap<String, DetachState>>> = OnceLock::new();
 static PLUS_STATES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
-fn detach_states() -> &'static Mutex<HashMap<String, DetachState>> {
-    DETACH_STATES.get_or_init(|| Mutex::new(HashMap::new()))
-}
 fn plus_states() -> &'static Mutex<HashMap<String, String>> {
     PLUS_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1452,91 +1431,6 @@ fn overlay_scale(hwnd: isize) -> f64 {
             v
         };
         if d > 0 { d as f64 / 96.0 } else { 1.0 }
-    }
-}
-
-fn small_detach_hit(u: f64, v: f64) -> bool {
-    let k = 0.68;
-    let p = |x: f64, y: f64| ((x - 12.0) * k, (y - 12.0) * k);
-    let (a1, a2) = (p(14.0, 4.0), p(20.0, 4.0));
-    let (b1, b2) = (p(20.0, 4.0), p(20.0, 10.0));
-    let (c1, c2) = (p(20.0, 4.0), p(14.2, 9.8));
-    let (d1, d2) = (p(10.0, 20.0), p(4.0, 20.0));
-    let (e1, e2) = (p(4.0, 20.0), p(4.0, 14.0));
-    let (f1, f2) = (p(4.0, 20.0), p(9.8, 14.2));
-    pad_stroke(u, v, a1.0, a1.1, a2.0, a2.1, 1.9)
-        || pad_stroke(u, v, b1.0, b1.1, b2.0, b2.1, 1.9)
-        || pad_stroke(u, v, c1.0, c1.1, c2.0, c2.1, 1.9)
-        || pad_stroke(u, v, d1.0, d1.1, d2.0, d2.1, 1.9)
-        || pad_stroke(u, v, e1.0, e1.1, e2.0, e2.1, 1.9)
-        || pad_stroke(u, v, f1.0, f1.1, f2.0, f2.1, 1.9)
-}
-
-fn small_plus_hit(u: f64, v: f64) -> bool {
-    pad_stroke(u, v, -6.2, 0.0, 6.2, 0.0, 2.1) || pad_stroke(u, v, 0.0, -6.2, 0.0, 6.2, 2.1)
-}
-
-fn small_overlay_render(w: i32, h: i32, s: f64, hover: bool, press: bool, plus: bool) -> Vec<u32> {
-    let mut out = vec![0u32; (w * h) as usize];
-    let n = 4i32;
-    let inv = 1.0 / (n * n) as f64;
-    let cx = w as f64 / s / 2.0;
-    let cy = h as f64 / s / 2.0;
-    let r = cx.min(cy) - 0.8;
-    for py in 0..h {
-        for px in 0..w {
-            let mut ar = 0.0f64;
-            let mut ag = 0.0f64;
-            let mut ab = 0.0f64;
-            let mut aa = 0.0f64;
-            for j in 0..n {
-                for i in 0..n {
-                    let x = (px as f64 + (i as f64 + 0.5) / n as f64) / s;
-                    let y = (py as f64 + (j as f64 + 0.5) / n as f64) / s;
-                    let u = x - cx;
-                    let v = y - cy;
-                    let dist = (u * u + v * v).sqrt();
-                    if dist > r {
-                        continue;
-                    }
-                    let border = dist > r - 1.0;
-                    let icon = dist <= r - 1.0 && if plus { small_plus_hit(u, v) } else { small_detach_hit(u, v) };
-                    let (cr, cg, cb, ca) = if icon {
-                        if hover || press { (240.0, 246.0, 253.0, 1.0) } else { (222.0, 232.0, 242.0, 1.0) }
-                    } else if border {
-                        if hover || press { (122.0, 182.0, 255.0, 0.72) } else { (255.0, 255.0, 255.0, 0.20) }
-                    } else if press {
-                        (38.0, 56.0, 76.0, 0.96)
-                    } else if hover {
-                        (42.0, 50.0, 62.0, 0.94)
-                    } else {
-                        (23.0, 27.0, 33.0, 0.88)
-                    };
-                    ar += cr * ca;
-                    ag += cg * ca;
-                    ab += cb * ca;
-                    aa += ca;
-                }
-            }
-            let f = |v: f64| -> u32 { (v * inv).clamp(0.0, 255.0).round() as u32 };
-            let a = |v: f64| -> u32 { (v * inv * 255.0).clamp(0.0, 255.0).round() as u32 };
-            out[(py * w + px) as usize] = (a(aa) << 24) | (f(ar) << 16) | (f(ag) << 8) | f(ab);
-        }
-    }
-    out
-}
-
-fn overlay_set_owner(hwnd: isize, owner: isize) {
-    if hwnd == 0 || owner == 0 {
-        return;
-    }
-    unsafe {
-        let h = hwnd as HWND;
-        SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner as isize);
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        if (ex & WS_EX_TOPMOST) != 0 {
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !WS_EX_TOPMOST);
-        }
     }
 }
 
@@ -1750,238 +1644,6 @@ pub fn hide_scrcpy_loading() {
     }
 }
 
-fn run_overlay_button(kind: u8, id: String, key: String, serial: String) {
-    let is_plus = kind == 1;
-    let logical = if is_plus { 22.0 } else { 34.0 };
-    let mut elb = EventLoopBuilder::new();
-    elb.with_any_thread(true);
-    let mut event_loop = elb.build();
-    let window = match WindowBuilder::new()
-        .with_title("ONLYLINK · overlay")
-        .with_decorations(false)
-        .with_visible(false)
-        .with_resizable(false)
-        .with_inner_size(LogicalSize::new(logical, logical))
-        .build(&event_loop)
-    {
-        Ok(w) => w,
-        Err(_) => {
-            aux_wins().lock().unwrap().remove(&id);
-            return;
-        }
-    };
-    let hwnd = window.hwnd();
-    {
-        let mut am = aux_wins().lock().unwrap();
-        if !am.contains_key(&id) {
-            return;
-        }
-        am.insert(id.clone(), hwnd);
-    }
-    let scale = overlay_scale(hwnd);
-    let bw = (logical * scale).round().max(12.0) as i32;
-    let bh = bw;
-    let mut hover = false;
-    let mut press = false;
-    let mut shown = false;
-    let mut owner: isize = 0;
-    let mut last_pos: (i32, i32) = (-99999, -99999);
-    unsafe {
-        let h = hwnd as HWND;
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE) as isize);
-        SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh);
-    }
-    let start = std::time::Instant::now();
-    let ev_id = id.clone();
-    let ev_key = key.clone();
-    let ev_serial = serial.clone();
-    let _ = event_loop.run_return(move |event, _, control_flow| {
-        *control_flow = ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(28));
-        match event {
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                    aux_wins().lock().unwrap().remove(&ev_id);
-                    if is_plus {
-                        plus_states().lock().unwrap().remove(&ev_key);
-                    } else {
-                        detach_states().lock().unwrap().remove(&ev_key);
-                    }
-                    *control_flow = ControlFlow::Exit;
-                }
-                WindowEvent::CursorLeft { .. } => {
-                    if hover || press {
-                        hover = false;
-                        press = false;
-                        unsafe { pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh); }
-                    }
-                }
-                WindowEvent::MouseInput { state, .. } => match state {
-                    ElementState::Pressed => {
-                        if !press {
-                            press = true;
-                            unsafe { pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh); }
-                        }
-                    }
-                    ElementState::Released => {
-                        let fire = press && hover;
-                        press = false;
-                        unsafe { pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh); }
-                        if fire {
-                            if is_plus {
-                                let t = ev_key.clone();
-                                std::thread::spawn(move || {
-                                    let _ = crate::adb::clone_scrcpy_for_title(&t);
-                                });
-                            } else {
-                                if let Some(st) = detach_states().lock().unwrap().get_mut(&ev_key) {
-                                    st.visible = false;
-                                }
-                                unsafe { ShowWindow(hwnd as HWND, SW_HIDE); }
-                                let s = ev_serial.clone();
-                                std::thread::spawn(move || {
-                                    let _ = crate::adb::dispatch(&serde_json::json!({"action":"scrcpy_detach", "serial": s}));
-                                });
-                            }
-                            shown = false;
-                            last_pos = (-99999, -99999);
-                        }
-                    }
-                    _ => {}
-                },
-                _ => {}
-            },
-            Event::MainEventsCleared => {
-                let h = hwnd as HWND;
-                let mut target: isize = 0;
-                let mut want = false;
-                let mut desired_owner: isize = 0;
-                let mut pos = (0i32, 0i32);
-                if is_plus {
-                    if !plus_states().lock().unwrap().contains_key(&ev_key) {
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    let wt = overlay_wide(&ev_key);
-                    let t = unsafe { FindWindowW(std::ptr::null(), wt.as_ptr()) };
-                    if t.is_null() {
-                        if start.elapsed().as_millis() > 6000 {
-                            plus_states().lock().unwrap().remove(&ev_key);
-                            aux_wins().lock().unwrap().remove(&ev_id);
-                            unsafe { PostMessageW(h, WM_CLOSE, 0, 0); }
-                            return;
-                        }
-                    } else {
-                        target = t as isize;
-                        want = unsafe { IsWindowVisible(t) != 0 && IsIconic(t) == 0 };
-                        desired_owner = target;
-                        if want {
-                            let ts = overlay_scale(target);
-                            let btn_w = 46.0 * ts;
-                            let caption_h = unsafe {
-                                let v = GetSystemMetrics(4);
-                                if v > 0 { v as f64 } else { 23.0 * ts }
-                            };
-                            unsafe {
-                                let mut fr: RECT = std::mem::zeroed();
-                                let hr = DwmGetWindowAttribute(t, 9, &mut fr as *mut RECT as *mut core::ffi::c_void, std::mem::size_of::<RECT>() as u32);
-                                if hr < 0 {
-                                    if GetWindowRect(t, &mut fr) == 0 {
-                                        fr = std::mem::zeroed();
-                                    }
-                                }
-                                let x = fr.right - (3.0 * btn_w).round() as i32 - bw - (5.0 * ts).round() as i32;
-                                let y = fr.top + ((caption_h - bh as f64) / 2.0).round() as i32;
-                                pos = (x, y);
-                                let mut pt: POINT = std::mem::zeroed();
-                                if GetCursorPos(&mut pt) != 0 {
-                                    if pt.x < fr.left || pt.x > fr.right || pt.y < fr.top || pt.y > fr.bottom {
-                                        want = false;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let st = detach_states().lock().unwrap().get(&ev_key).copied();
-                    let Some(st) = st else {
-                        aux_wins().lock().unwrap().remove(&ev_id);
-                        unsafe { PostMessageW(h, WM_CLOSE, 0, 0); }
-                        return;
-                    };
-                    if st.hwnd != 0 && st.visible && unsafe { IsWindow(st.hwnd as HWND) != 0 } {
-                        let mh = main_hwnd();
-                        let parent_ok = unsafe { GetParent(st.hwnd as HWND) == mh as HWND };
-                        let main_ok = mh != 0 && unsafe { IsWindow(mh as HWND) != 0 && IsWindowVisible(mh as HWND) != 0 && IsIconic(mh as HWND) == 0 };
-                        if parent_ok && main_ok && unsafe { IsWindowVisible(st.hwnd as HWND) != 0 } {
-                            target = st.hwnd;
-                            want = true;
-                            desired_owner = mh;
-                            unsafe {
-                                let mut tr: RECT = std::mem::zeroed();
-                                if GetWindowRect(st.hwnd as HWND, &mut tr) != 0 {
-                                    let m = (8.0 * scale).round() as i32;
-                                    pos = (tr.right - bw - m, tr.top + m);
-                                    let mut pt: POINT = std::mem::zeroed();
-                                    if GetCursorPos(&mut pt) != 0 {
-                                        if pt.x < tr.left || pt.x > tr.right || pt.y < tr.top || pt.y > tr.bottom {
-                                            want = false;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if want && target != 0 {
-                    if owner != desired_owner {
-                        owner = desired_owner;
-                        overlay_set_owner(hwnd, owner);
-                        shown = false;
-                    }
-                    if !shown {
-                        unsafe {
-                            ShowWindow(h, SW_SHOWNOACTIVATE);
-                            SetWindowPos(h, std::ptr::null_mut(), pos.0, pos.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | 0x0040);
-                        }
-                        shown = true;
-                        last_pos = pos;
-                    } else if pos != last_pos {
-                        unsafe {
-                            SetWindowPos(h, std::ptr::null_mut(), pos.0, pos.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        }
-                        last_pos = pos;
-                    }
-                    let mut pt: POINT = unsafe { std::mem::zeroed() };
-                    let mut pr: RECT = unsafe { std::mem::zeroed() };
-                    let inside = unsafe {
-                        GetCursorPos(&mut pt) != 0 && GetWindowRect(h, &mut pr) != 0
-                            && pt.x >= pr.left && pt.x <= pr.right && pt.y >= pr.top && pt.y <= pr.bottom
-                    };
-                    if inside != hover && !press {
-                        hover = inside;
-                        unsafe { pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh); }
-                    }
-                } else {
-                    if hover || press {
-                        hover = false;
-                        press = false;
-                        unsafe { pad_blit(hwnd, &small_overlay_render(bw, bh, scale, hover, press, is_plus), bw, bh); }
-                    }
-                    if shown {
-                        shown = false;
-                        unsafe { ShowWindow(h, SW_HIDE); }
-                    }
-                    last_pos = (-99999, -99999);
-                }
-            }
-            _ => {}
-        }
-    });
-    aux_wins().lock().unwrap().remove(&id);
-}
-
 fn hide_overlay_hwnd_by_id(id: &str) {
     let h = aux_wins().lock().unwrap().get(id).copied().unwrap_or(0);
     if h != 0 {
@@ -1989,55 +1651,22 @@ fn hide_overlay_hwnd_by_id(id: &str) {
     }
 }
 
-pub fn update_detach_overlay(serial: &str, hwnd: isize, visible: bool) {
-    {
-        let mut st = detach_states().lock().unwrap();
-        st.insert(serial.to_string(), DetachState { hwnd, visible });
-    }
-    let id = format!("detach_{}", serial);
-    if visible {
-        set_detach_overlay_visible(serial, false);
-    }
-    hide_overlay_hwnd_by_id(&id);
+pub fn update_detach_overlay(serial: &str, _hwnd: isize, _visible: bool) {
+    hide_overlay_hwnd_by_id(&format!("detach_{}", serial));
 }
 
 pub fn set_detach_overlay_visible(serial: &str, visible: bool) {
-    if let Some(st) = detach_states().lock().unwrap().get_mut(serial) {
-        st.visible = visible;
-    }
     if !visible {
         hide_overlay_hwnd_by_id(&format!("detach_{}", serial));
     }
 }
 
 pub fn close_detach_overlay(serial: &str) {
-    detach_states().lock().unwrap().remove(serial);
     let id = format!("detach_{}", serial);
     let hwnd = aux_wins().lock().unwrap().remove(&id).unwrap_or(0);
     if hwnd != 0 {
         unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0); }
     }
-}
-
-pub fn open_scrcpy_plus(title: &str, serial: &str) {
-    {
-        let mut ps = plus_states().lock().unwrap();
-        if ps.contains_key(title) {
-            return;
-        }
-        ps.insert(title.to_string(), serial.to_string());
-    }
-    let id = format!("plus_{}", title);
-    {
-        let mut am = aux_wins().lock().unwrap();
-        if am.contains_key(&id) {
-            return;
-        }
-        am.insert(id.clone(), 0);
-    }
-    let id2 = id.clone();
-    let t = title.to_string();
-    std::thread::spawn(move || run_overlay_button(1, id2, t, String::new()));
 }
 
 pub fn close_scrcpy_plus(title: &str) {

@@ -70,7 +70,6 @@ pub struct IconRef {
     pub res_id: Option<u32>,
     pub label: Option<LabelRef>,
     pub version_name: Option<String>,
-    pub version_code: Option<String>,
 }
 
 pub struct LabelRef {
@@ -180,13 +179,13 @@ pub fn parse_manifest_icon(d: &[u8]) -> Option<IconRef> {
         None
     };
     if icon_path.is_some() || icon_ref.is_some() {
-        return Some(IconRef { path: icon_path, res_id: icon_ref, label, version_name: ver_name, version_code: ver_code });
+        return Some(IconRef { path: icon_path, res_id: icon_ref, label, version_name: ver_name });
     }
     if round_path.is_some() || round_ref.is_some() {
-        return Some(IconRef { path: round_path, res_id: round_ref, label, version_name: ver_name, version_code: ver_code });
+        return Some(IconRef { path: round_path, res_id: round_ref, label, version_name: ver_name });
     }
     if label.is_some() || ver_name.is_some() || ver_code.is_some() {
-        return Some(IconRef { path: None, res_id: None, label, version_name: ver_name, version_code: ver_code });
+        return Some(IconRef { path: None, res_id: None, label, version_name: ver_name });
     }
     None
 }

@@ -6,7 +6,7 @@
 
 ![ONLYLINK 主界面](docs/preview.webp)
 
-当前版本：**V6.0** · 平台：Windows 10 / 11 x64
+当前版本：**V7.0** · 平台：Windows 10 / 11 x64
 
 - 项目仓库：<https://github.com/Onlyoooooo/onlylink>
 - 发布页面：<https://github.com/Onlyoooooo/onlylink/releases>
@@ -63,9 +63,10 @@
 ### 自动化与集成
 
 - 本地 HTTP / WebSocket 服务，默认 `127.0.0.1:7979`。
-- `/api/*`：health、config、state、sessions、serial、terminal、action、snapshot。
-- `/mcp`：JSON-RPC 2.0，提供会话查询、终端读取、发送、连接管理、串口清空等工具。
-- API 权限按 SSH / 串口、查看 / 发送 / 管理等维度独立授权。
+- `/api/*`：health、config、state、sessions、serial、adb、terminal、action、snapshot。
+- `/mcp`：JSON-RPC 2.0，提供会话查询、终端读取、发送、连接管理、串口清空，以及完整 ADB 操作（Shell、应用、文件、进程、截图、重启、投屏、录屏等）工具。
+- API 权限按 SSH / 串口 / ADB、查看 / 发送 / 管理等维度独立授权。
+- ADB 工作区新增本地终端（PowerShell ConPTY），交互方式与 SSH / ADB Shell 一致，支持选区复制、可调光标、右键菜单与快捷命令。
 - 配置备份导出 / 导入，加密 `.slbak` 格式。
 
 ### 版本更新
@@ -152,7 +153,7 @@ onlylink/
 ## 版本与发布
 
 - 版本号同时维护在 `Cargo.toml`、`assets/app.rc` 与前端版本标签中；`src/update.rs` 通过 `CARGO_PKG_VERSION` 读取当前版本。
-- GitHub Release 资产命名为 `ONLYLINK.exe`，标签使用 `v6.0.0` 这类格式。
+- GitHub Release 资产命名为 `ONLYLINK.exe`，标签使用 `v7.0.0` 这类格式。
 - 更新检查读取 `releases/latest`；下载完成后由独立脚本替换旧 EXE 并重启。
 - 发布前执行 `cargo build --release`，确认 `dist\ONLYLINK.exe` 的版本资源与文件哈希。
 

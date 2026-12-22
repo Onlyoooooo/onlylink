@@ -5,6 +5,7 @@
 mod adb;
 mod api;
 mod apkicon;
+mod localterm;
 mod serial;
 mod server;
 mod ssh;
@@ -56,7 +57,7 @@ fn single_instance_check() -> bool {
     if std::env::var("ONLYLINK_ALLOW_MULTI").ok().as_deref() == Some("1") {
         return true;
     }
-    let name = wide("Local\\ONLYLINK_V6_SINGLE_INSTANCE");
+    let name = wide("Local\\ONLYLINK_V7_SINGLE_INSTANCE");
     let h = unsafe {
         windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
     };
@@ -67,15 +68,12 @@ fn single_instance_check() -> bool {
         }
         return false;
     }
-    if !h.is_null() {
-        std::mem::forget(h);
-    }
     true
 }
 
 fn notify_already_running() {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let title = wide("ONLYLINK V6.0");
+    let title = wide("ONLYLINK V7.0");
     unsafe {
         let h = FindWindowW(std::ptr::null(), title.as_ptr());
         if !h.is_null() {

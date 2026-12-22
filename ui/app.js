@@ -1041,7 +1041,10 @@ function buildTerm(s){
   if (t.onWriteParsed) t.onWriteParsed(()=>syncScrollCaps());
   syncScrollCaps();
   t.onData(d => onTermData(s, d));
-  wrap.addEventListener('pointerdown', ()=>{
+  wrap.addEventListener('pointerdown', (e)=>{
+    if (e.button === 0 && !(e.target && e.target.closest && e.target.closest('.term-sel-handle, .term-copy-fab'))){
+      t.__selDown = { id:e.pointerId, x:e.clientX, y:e.clientY, moved:false };
+    }
     setTimeout(()=>{ try { t.focus(); } catch(e){} }, 0);
   });
   wrap.addEventListener('contextmenu', (e)=>{
@@ -1998,7 +2001,7 @@ function activateSession(s){
   } else if (isAdb){
     el.cmdPrompt.textContent = '›';
     el.cmdInput.placeholder = isAdbWorkspace ? '请通过 ADB Shell 标签执行终端命令' : '输入命令，Enter 发送到 ADB Shell';
-    if (el.btnQuick) el.btnQuick.style.display = 'none';
+    if (el.btnQuick) el.btnQuick.style.display = isAdbWorkspace ? 'none' : '';
     if (el.btnSerialQuick) el.btnSerialQuick.hidden = true;
     if (el.btnHistory) el.btnHistory.style.display = '';
     if (el.termMeta) el.termMeta.textContent = (isAdbWorkspace ? 'ADB 设备 · ' : 'ADB Shell · ') + s.host + (s.adbModel ? ' · ' + s.adbModel : '');
@@ -2312,10 +2315,14 @@ function termSelectionBounds(term){
       right: r.left + rightCol * cw,
       top: r.top + top * ch,
       bottom: r.top + (bottom + 1) * ch,
+      screenLeft: r.left,
       screenTop: r.top,
       screenBottom: r.bottom,
+      cw: cw,
       ch: ch,
-      cw: cw
+      vpY: vpY,
+      startCell: { x:pos.start.x, y:pos.start.y },
+      endCell: endCell
     };
   } catch(e){ return null; }
 }
@@ -2367,12 +2374,23 @@ function syncTermCopyFab(term, serial){
 
   fab.hidden = false;
   const fw = fab.offsetWidth || 44, fh = fab.offsetHeight || 24;
-  let left = b.right - fw - 6;
-  let top = b.top - fh - 6;
-   
-  if (top < b.screenTop + 2){
-    top = b.bottom + 6;
-    if (top + fh > b.screenBottom - 2) top = Math.max(8, b.top - fh - 6);
+  const copyEdge = term.__copyEdge === 'start' ? 'start' : 'end';
+  const cell = copyEdge === 'start' ? b.startCell : b.endCell;
+  const cellLeft = b.screenLeft + cell.x * b.cw;
+  const cellRight = cellLeft + b.cw;
+  const cellTop = b.screenTop + (cell.y - b.vpY) * b.ch;
+  const cellBottom = cellTop + b.ch;
+  let left, top;
+  if (copyEdge === 'start'){
+    left = cellLeft + 6;
+    top = cellTop - fh - 6;
+  } else {
+    left = cellRight - fw - 6;
+    top = cellBottom + 6;
+    if (top + fh > b.screenBottom - 2){
+      top = cellTop - fh - 6;
+      if (top < 8) top = Math.max(8, b.top - fh - 6);
+    }
   }
   left = Math.max(8, Math.min(window.innerWidth - fw - 8, left));
   top = Math.max(8, Math.min(window.innerHeight - fh - 8, top));
@@ -2446,6 +2464,7 @@ function startTermSelectionDrag(e, edge){
     end: pos.end
   };
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch(err){}
+  term.__copyEdge = edge;
   document.body.classList.add('term-sel-dragging');
   if (el.termCopyFab) el.termCopyFab.hidden = true;
   updateTermSelectionDrag(e.clientX, e.clientY);
@@ -2458,6 +2477,17 @@ function endTermSelectionDrag(e){
   termSelectionDrag = null;
   document.body.classList.remove('term-sel-dragging');
   scheduleTermCopyFab(drag.term, drag.serial);
+}
+function termSetActiveEdgeFromPoint(term, clientX, clientY){
+  const b = termSelectionBounds(term);
+  if (!b) return;
+  const sx = b.screenLeft + (b.startCell.x + 0.5) * b.cw;
+  const sy = b.screenTop + (b.startCell.y - b.vpY + 0.5) * b.ch;
+  const ex = b.screenLeft + (b.endCell.x + 0.5) * b.cw;
+  const ey = b.screenTop + (b.endCell.y - b.vpY + 0.5) * b.ch;
+  const ds = (clientX - sx) * (clientX - sx) + (clientY - sy) * (clientY - sy);
+  const de = (clientX - ex) * (clientX - ex) + (clientY - ey) * (clientY - ey);
+  term.__copyEdge = ds <= de ? 'start' : 'end';
 }
 
 function bindTermCopyFab(){
@@ -2489,6 +2519,35 @@ function bindTermCopyFab(){
   document.addEventListener('pointercancel', endTermSelectionDrag);
 }
 bindTermCopyFab();
+
+function eachMainTermUi(fn){
+  for (const s of sessions){
+    if (!s) continue;
+    if (s.term) fn(s.term, s);
+    if (s.serialPane && s.serialPane.term) fn(s.serialPane.term, s);
+  }
+}
+window.addEventListener('pointermove', (e)=>{
+  eachMainTermUi((t, s)=>{
+    const d = t.__selDown;
+    if (!d || d.id !== e.pointerId) return;
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 2) d.moved = true;
+    if (!d.moved) return;
+    termSetActiveEdgeFromPoint(t, e.clientX, e.clientY);
+    if (termCopyFabTerm === t) scheduleTermCopyFab(t, s.kind === 'serial' || isInnerSerial(s));
+  });
+});
+const finishMainTermPointer = (e)=>{
+  eachMainTermUi((t, s)=>{
+    const d = t.__selDown;
+    if (!d || d.id !== e.pointerId) return;
+    t.__selDown = null;
+    termSetActiveEdgeFromPoint(t, e.clientX, e.clientY);
+    if (termCopyFabTerm === t) scheduleTermCopyFab(t, s.kind === 'serial' || isInnerSerial(s));
+  });
+};
+window.addEventListener('pointerup', finishMainTermPointer);
+window.addEventListener('pointercancel', finishMainTermPointer);
 
 window.addEventListener('resize', ()=>{
   if (termSelectionDrag){ endTermSelectionDrag(); return; }
@@ -2881,7 +2940,7 @@ const EN_UI = {
   '初始化':'Reset','初始化 ONLYLINK':'Reset ONLYLINK',
   '仓库密码':'Vault password','保护已保存卡片的密码':'Protect saved card passwords','修改密码':'Change password','加密备份':'Encrypted backup','导出 / 导入全部数据':'Export / import all data','导出备份':'Export backup','导入备份':'Import backup','尚未导出或导入备份':'No backup exported or imported yet',
   '本地接口':'Local API','允许 AI 与脚本读取本程序信息':'Allow AI and scripts to read app information','接口地址':'Endpoint','访问令牌':'Access token','复制地址':'Copy URL','复制令牌':'Copy token','重置令牌':'Rotate token',
-  '权限范围':'Permissions','SSH 会话':'SSH sessions','串口会话':'Serial sessions','查看信息':'View info','发送命令':'Send command','断开连接':'Disconnect','重新连接':'Reconnect','新建卡片':'New card','打开卡片':'Open card','删除卡片':'Delete card','重置卡片密码':'Reset card password','发送指令':'Send command','关闭串口':'Close port',
+  '权限范围':'Permissions','SSH 会话':'SSH sessions','串口会话':'Serial sessions','查看信息':'View info','发送命令':'Send command','断开连接':'Disconnect','重新连接':'Reconnect','新建卡片':'New card','打开卡片':'Open card','删除卡片':'Delete card','重置卡片密码':'Reset card password','发送指令':'Send command','关闭串口':'Close port','ADB 操作':'ADB operations','Shell 命令':'Shell commands','应用管理':'App management','文件管理':'File management','进程管理':'Process management','按键输入':'Key input','截图':'Screenshot','重启关机':'Reboot / power','分区备份':'Partition backup','投屏控制':'Screen control','录屏':'Screen recording',
   '接口一览':'API overview','一键复制':'Copy all',
   '快捷方式':'Shortcuts','恢复默认':'Reset defaults','界面语言':'Interface language','简体中文':'Chinese (Simplified)','中文繁體':'Chinese (Traditional)',
   '开发者':'Developer','功能实现':'Implemented by','添加会话':'Add session','管理':'Manage','编辑':'Edit','删除':'Delete','打开':'Open','关闭':'Close','重试':'Retry','刷新':'Refresh','清空':'Clear','选择':'Choose','游客访问':'Guest access','保存配置':'Save config',
@@ -2899,14 +2958,17 @@ Object.assign(EN_UI, {
   '导出时自动沿用仓库密码；导入旧备份时，输入那份备份导出时使用的密码。':'Exports reuse the vault password. For older backups, enter the password used when they were created.',
   '导入会覆盖本机当前的会话与设置；仓库密码本身不会被覆盖。':'Import replaces local sessions and settings; the vault password is retained.',
   '仅绑定回环地址 127.0.0.1，不对外网开放。':'Binds to loopback 127.0.0.1 only; no external access.',
-  '认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。响应不含已保存凭据。':'Auth: X-Api-Token header or ?token=. Actions run asynchronously; results stay in recent. Responses never expose stored credentials.',
+  '认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。POST /api/adb/exec 为同步完整 ADB 操作，需 ADB「查看信息」，并按操作需要对应的 ADB 操作权限（Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏）；连接与断开需要「连接设备 / 断开连接」。响应不含已保存凭据。':'Auth: X-Api-Token header or ?token=. Actions run asynchronously; results stay in recent. POST /api/adb/exec runs full ADB operations synchronously and requires ADB View info plus the matching ADB operation permission (Shell commands / App management / File management / Process management / Key input / Screenshot / Reboot / Partition backup / Screen control / Screen recording); connect and disconnect require Connect device / Disconnect. Responses never expose stored credentials.',
   '包含地址、令牌、权限和接口说明，可直接粘贴给 AI':'Includes endpoint, token, permissions, and API reference for AI clients.',
-  '完整状态：会话、终端片段、串口、卡片（按已授权类型过滤）':'Full state: sessions, terminal excerpts, serial status, and cards filtered by granted scopes.',
-  '会话列表':'Session list','串口状态与端口':'Serial status and ports','指定 SSH / 串口会话的终端文本':'Terminal text for an SSH or serial session',
+  '完整状态：会话、终端片段、串口、ADB 设备、卡片（按已授权类型过滤）':'Full state: sessions, terminal excerpts, serial status, ADB devices, and cards filtered by granted scopes.',
+  'ADB 完整操作列表、参数说明与所需权限':'Full ADB action list, parameters, and required permissions',
+  '完整 ADB 操作：Shell 命令 / 应用禁用启用与卸载安装 / 文件管理 / 进程管理 / 输入 / 截图 / 重启 / 分区备份 / 投屏 / 录屏':'Full ADB operations: shell commands, app disable/enable/install/uninstall, files, processes, input, screenshots, reboot, partition backup, screen mirroring, screen recording',
+  '会话列表':'Session list','串口状态与端口':'Serial status and ports','ADB 已保存设备与在线设备':'Saved and online ADB devices','指定 SSH / 串口 / ADB Shell 会话的终端文本':'Terminal text for an SSH, serial, or ADB Shell session',
   '待执行动作与最近回执':'Pending actions and recent results',
-  '发送命令 / 串口发指令 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码':'Send command / serial data / clear serial log / disconnect / reconnect / create, open, delete session / reset password',
+  '发送命令 / 串口发指令 / ADB 连接与断开 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码':'Send command / serial data / ADB connect and disconnect / clear serial log / disconnect / reconnect / create, open, delete session / reset password',
   'MCP 地址':'MCP endpoint','复制 MCP 配置':'Copy MCP config',
-  'MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口控制、会话管理与密码重置。':'MCP shares the REST token. Tools cover state, terminal, SSH / serial control, session management, and password reset.',
+  'MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口 / ADB 控制、完整 ADB 操作（Shell / 应用 / 文件 / 截图 / 重启 / 投屏 / 录屏等）、会话管理与密码重置。':'MCP shares the REST token. Tools cover state, terminal, SSH / serial / ADB control, full ADB operations (shell, apps, files, screenshots, reboot, screen mirroring, recording), session management, and password reset.',
+  'ADB 设备':'ADB devices','连接设备':'Connect device',
   '键盘快捷键':'Keyboard shortcuts','复制选中内容':'Copy selection',
   '终端有选区时复制；无选区时 Ctrl+C 仍发送到会话':'Copies the terminal selection; with no selection, Ctrl+C is sent to the session.',
   '粘贴剪贴板':'Paste clipboard','SSH / 串口终端都可用，右键同样直接粘贴':'Works in SSH and serial terminals; right-click also pastes.',
@@ -4613,7 +4675,7 @@ function serialFillDialog(s){
   el.serialTitle.textContent = s ? '串口设置' : (serialAttachSsh ? '在当前标签打开串口' : '连接串口');
   el.serialOk.textContent = s ? '应用并重连' : '打开串口';
   el.serialPort.value = q.port || (s && s.host) || '';
-  el.serialBaud.value = String(q.baud || (s && s.port) || 1500000);
+  el.serialBaud.value = String(s ? (q.baud || s.port || 1500000) : 1500000);
   el.serialData.value = String(q.dataBits || 8);
   el.serialParity.value = q.parity || 'none';
   el.serialStop.value = q.stop || '1';
@@ -6142,6 +6204,11 @@ function adbHostMenuRowsHtml(){
     rows.push({ addr:h.addr, note:h.note || '', dev:d, managed:true });
   });
   map.forEach((d)=>{ rows.push({ addr:d.serial, note:'', dev:d, managed:false }); });
+  rows.sort((a, b)=>{
+    const ao = !!(a.dev && a.dev.state === 'device');
+    const bo = !!(b.dev && b.dev.state === 'device');
+    return ao === bo ? 0 : (ao ? -1 : 1);
+  });
   const html = rows.map((r)=>{
     const online = !!(r.dev && r.dev.state === 'device');
     const title = String(r.note || '').trim() || (r.dev && r.dev.model) || r.addr;
@@ -6199,6 +6266,7 @@ function renderPresetMenu(){
   }).join('');
   const serials = loadSerialProfiles();
   const serialOrdered = orderedCards(serials, sortMode);
+  const serialAuto = serialDiscoveredAuto(serials);
   const serialRows = serialOrdered.map(({p})=>`
     <div class="hist-row hist-serial-row" data-sid="${esc(p.id)}" role="button" tabindex="0" title="打开 ${esc(p.note || String(p.port || '').toUpperCase())}">
       <span class="hist-dot hist-serial-dot" data-serial-ping="${esc(p.port)}" title="正在检测串口状态"></span>
@@ -6207,6 +6275,13 @@ function renderPresetMenu(){
         <span class="hist-addr">${esc(serialCardAddress(p))}</span>
       </span>
       <button class="hist-edit" data-serial-edit="${esc(p.id)}" type="button" title="编辑「${esc(p.note || p.port)}」">编辑</button>
+    </div>`).join('') + serialAuto.map(it=>`
+    <div class="hist-row hist-serial-row" data-auto-port="${esc(it.port)}" role="button" tabindex="0" title="打开 ${esc(it.port)} · 1500000">
+      <span class="hist-dot hist-serial-dot on" data-serial-ping="${esc(it.port)}" title="串口在线 · ${esc(it.port)}"></span>
+      <span class="hist-main">
+        <span class="hist-name">${esc(it.port)}</span>
+        <span class="hist-addr">${esc(it.port)} · 1500000</span>
+      </span>
     </div>`).join('');
   if (!el.presetMenu) return;
   const adbCol = adbHostMenuRowsHtml();
@@ -6218,7 +6293,7 @@ function renderPresetMenu(){
         '<div class="host-menu-col-list">' + (sshRows || '<div class="hist-empty">暂无 SSH 会话</div>') + '</div>' +
       '</div>' +
       '<div class="host-menu-col" data-col="serial">' +
-        '<div class="host-menu-col-head"><span>串口</span><span class="host-menu-col-count">' + serials.length + '</span></div>' +
+        '<div class="host-menu-col-head"><span>串口</span><span class="host-menu-col-count">' + (serials.length + serialAuto.length) + '</span></div>' +
         '<div class="host-menu-col-list">' + (serialRows || '<div class="hist-empty">暂无串口配置</div>') + '</div>' +
       '</div>' +
       '<div class="host-menu-col" data-col="adb">' +
@@ -6235,10 +6310,11 @@ function renderPresetMenu(){
 function hostMenuSharedHtml(){
   const sortMode = readCardSort();
   const serials = loadSerialProfiles();
+  const serialAuto = serialDiscoveredAuto(serials);
   const sshRows = orderedCards(presetList, sortMode).map(({p, i})=>{
     const label = (p.note || '').trim() || p.host;
     return `<div class="hist-row" data-host-i="${i}" role="button" tabindex="0" title="打开 ${esc(label)}">
-      <span class="hist-dot${presetDotClass(p)}" title="${esc(presetStatusTitle(p))}"></span>
+      <span class="hist-dot${presetDotClass(p)}" data-ping="${i}" title="${esc(presetStatusTitle(p))}"></span>
       <span class="hist-main">
         <span class="hist-name">${esc(label)}</span>
         <span class="hist-addr">${esc(presetFullAddress(p))}</span>
@@ -6256,7 +6332,14 @@ function hostMenuSharedHtml(){
       </span>
       <button class="hist-edit" data-host-serial-edit="${esc(p.id)}" type="button" title="编辑「${esc(label)}」">编辑</button>
     </div>`;
-  }).join('');
+  }).join('') + serialAuto.map(it=>`
+    <div class="hist-row" data-host-auto-port="${esc(it.port)}" role="button" tabindex="0" title="打开 ${esc(it.port)} · 1500000">
+      <span class="hist-dot on" data-serial-ping="${esc(it.port)}" title="串口在线 · ${esc(it.port)}"></span>
+      <span class="hist-main">
+        <span class="hist-name">${esc(it.port)}</span>
+        <span class="hist-addr">${esc(it.port)} · 1500000</span>
+      </span>
+    </div>`).join('');
   const adbCol = adbHostMenuRowsHtml();
   return '<div class="hist-menu-head"><span>选择主机</span><button class="hist-manage" data-host-manage type="button">管理</button></div>' +
     '<div class="host-menu-cols">' +
@@ -6265,7 +6348,7 @@ function hostMenuSharedHtml(){
         '<div class="host-menu-col-list">' + (sshRows || '<div class="hist-empty">暂无 SSH 会话</div>') + '</div>' +
       '</div>' +
       '<div class="host-menu-col" data-col="serial">' +
-        '<div class="host-menu-col-head"><span>串口</span><span class="host-menu-col-count">' + serials.length + '</span></div>' +
+        '<div class="host-menu-col-head"><span>串口</span><span class="host-menu-col-count">' + (serials.length + serialAuto.length) + '</span></div>' +
         '<div class="host-menu-col-list">' + (serialRows || '<div class="hist-empty">暂无串口配置</div>') + '</div>' +
       '</div>' +
       '<div class="host-menu-col" data-col="adb">' +
@@ -6352,6 +6435,31 @@ function presetDotClass(p){
   const st = presetStatus.get(presetStatusKey(p));
   return st === true ? ' on' : (st === false ? ' off' : '');
 }
+function sortHostMenuRows(root){
+  (root || document).querySelectorAll('.host-menu-col-list').forEach(list=>{
+    const rows = Array.from(list.children).filter(node=>node.classList && node.classList.contains('hist-row'));
+    if (rows.length < 2) return;
+    rows.forEach((row, idx)=>{
+      if (row.dataset.hostOrder === undefined) row.dataset.hostOrder = String(idx);
+    });
+    const online = [], offline = [];
+    rows.forEach(row=>{
+      const dot = row.querySelector('.hist-dot');
+      (dot && dot.classList.contains('on') ? online : offline).push(row);
+    });
+    online.sort((a, b)=>(+a.dataset.hostOrder || 0) - (+b.dataset.hostOrder || 0));
+    offline.sort((a, b)=>(+a.dataset.hostOrder || 0) - (+b.dataset.hostOrder || 0));
+    const ordered = online.concat(offline);
+    let changed = false;
+    for (let i = 0; i < ordered.length; i++){
+      if (list.children[i] !== ordered[i]){ changed = true; break; }
+    }
+    if (!changed) return;
+    const frag = document.createDocumentFragment();
+    ordered.forEach(row=>frag.appendChild(row));
+    list.appendChild(frag);
+  });
+}
 function applyPresetStatus(){
   if (el.sessionList) el.sessionList.querySelectorAll('.session-ping').forEach(dot=>{
     const p = presetList[+dot.dataset.ping];
@@ -6370,6 +6478,8 @@ function applyPresetStatus(){
     dot.classList.toggle('off', st === false);
     dot.title = presetStatusTitle(p);
   });
+  sortHostMenuRows(document);
+  applyOfflineVisibility();
 }
 function setPresetStatus(index, online){
   const p = presetList[index];
@@ -6388,28 +6498,45 @@ function invalidatePresetStatus(s){
 function refreshPresetStatuses(){
   if (!presetList.length) return;
   const px = readProxyCfg();
-  presetList.forEach((p, i)=>{
+  const entries = [];
+  presetList.forEach((p)=>{
     const key = presetStatusKey(p);
     if (presetProbing.has(key)) return;
     if (p.proxy && !proxyReady(px)){
       presetStatus.set(key, false);
       return;
     }
-    const qsObj = { host:p.host, port:String(presetPort(p)) };
+    const item = { host:p.host, port:presetPort(p) };
     if (p.proxy){
-      Object.assign(qsObj, {
-        proxytype:px.type, proxyhost:px.host, proxyport:String(px.port),
-        proxyuser:px.user, proxypass:px.pass
-      });
+      item.proxytype = px.type;
+      item.proxyhost = px.host;
+      item.proxyport = px.port;
+      item.proxyuser = px.user;
+      item.proxypass = px.pass;
     }
     presetProbing.add(key);
-    fetch('/probe?' + new URLSearchParams(qsObj).toString(), {cache:'no-store'})
-      .then(r=>r.json())
-      .then(j=>presetStatus.set(key, !!j.ok))
-      .catch(()=>presetStatus.set(key, false))
-      .finally(()=>{ presetProbing.delete(key); applyPresetStatus(); });
+    entries.push({ key, item });
   });
   applyPresetStatus();
+  if (!entries.length) return;
+  fetch('/probe/batch', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ items: entries.map(e=>e.item) })
+  })
+    .then(r=>r.json())
+    .then(j=>{
+      const results = Array.isArray(j && j.results) ? j.results : [];
+      entries.forEach((e, i)=>{
+        const res = results[i];
+        presetStatus.set(e.key, !!(res && res.ok));
+      });
+    })
+    .catch(()=>{ entries.forEach(e=>presetStatus.set(e.key, false)); })
+    .finally(()=>{
+      entries.forEach(e=>presetProbing.delete(e.key));
+      applyPresetStatus();
+    });
 }
 setInterval(()=>{ if (!document.hidden) refreshPresetStatuses(); }, 10000);
 
@@ -6417,7 +6544,28 @@ setInterval(()=>{ if (!document.hidden) refreshPresetStatuses(); }, 10000);
 let serialPresence = new Set();
 let serialPresenceKnown = false;
 let serialPresenceBusy = false;
+let serialDiscovered = [];
+let serialDiscoveredSig = '';
 function serialPortKey(port){ return String(port || '').trim().toUpperCase(); }
+function serialOnlineItems(j){
+  const raw = Array.isArray(j && j.items)
+    ? j.items
+    : (Array.isArray(j && j.ports) ? j.ports.map(port=>({port})) : []);
+  const seen = new Set();
+  const out = [];
+  raw.forEach(it=>{
+    if (!it || it.online === false || it.error) return;
+    const key = serialPortKey(it.port);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ port:key, name:String(it.name || key) });
+  });
+  return serialSortItems(out);
+}
+function serialDiscoveredAuto(serials){
+  const saved = new Set((serials || loadSerialProfiles()).map(p=>serialPortKey(p.port)));
+  return serialDiscovered.filter(it=>it && it.port && !saved.has(it.port));
+}
 function applySerialPresence(){
   document.querySelectorAll('[data-serial-ping]').forEach(dot=>{
     const key = serialPortKey(dot.dataset.serialPing);
@@ -6433,27 +6581,36 @@ function applySerialPresence(){
       ? ('串口在线 · ' + key)
       : ('串口离线 · ' + key + '（本机未检测到该端口）');
   });
+  sortHostMenuRows(document);
+  applyOfflineVisibility();
+}
+function isSerialHomeActive(){
+  if (document.hidden) return false;
+  if (!document.body || !document.body.classList.contains('home-mode')) return false;
+  return !!(el.sessionList && el.sessionList.offsetParent !== null);
+}
+function serialMenuActive(){
+  return !!((el.presetMenu && popIsOpen(el.presetMenu)) || (el.serialHostMenu && popIsOpen(el.serialHostMenu)));
 }
 function refreshSerialPresence(){
-  const profiles = loadSerialProfiles();
-  if (!profiles.length){
-    serialPresence = new Set();
-    serialPresenceKnown = true;
-    applySerialPresence();
-    return;
-  }
   if (serialPresenceBusy) return;
   serialPresenceBusy = true;
   fetch('/serial/ports', {cache:'no-store'})
     .then(r=>r.json())
     .then(j=>{
-      const items = Array.isArray(j && j.items)
-        ? j.items
-        : (Array.isArray(j && j.ports) ? j.ports.map(port=>({port})) : []);
-      const hasFlag = items.some(x=>x && x.online != null);
-      serialPresence = new Set(items.filter(x=>!hasFlag || x.online).map(x=>serialPortKey(x.port)));
+      const items = serialOnlineItems(j);
+      const sig = items.map(it=>it.port + ':' + it.name).join('|');
+      const changed = sig !== serialDiscoveredSig;
+      serialDiscovered = items;
+      serialDiscoveredSig = sig;
+      serialPresence = new Set(items.map(it=>it.port));
       serialPresenceKnown = true;
       applySerialPresence();
+      if (changed){
+        if (isSerialHomeActive()) paintSerialColumn();
+        if (el.presetMenu && popIsOpen(el.presetMenu)) renderPresetMenu();
+        if (el.serialHostMenu && popIsOpen(el.serialHostMenu)) renderSerialHostMenu();
+      }
     })
     .catch(()=>{
       serialPresenceKnown = false;
@@ -6461,7 +6618,10 @@ function refreshSerialPresence(){
     })
     .finally(()=>{ serialPresenceBusy = false; });
 }
-setInterval(()=>{ if (!document.hidden) refreshSerialPresence(); }, 10000);
+setInterval(()=>{
+  if (document.hidden) return;
+  if (isSerialHomeActive() || serialMenuActive()) refreshSerialPresence();
+}, 3000);
 
  
 function loadSerialProfiles(){
@@ -6523,6 +6683,103 @@ function deleteSerialProfile(id){
 function serialCardAddress(p){
   return String(p.port || '') + ' · ' + String(p.baud || 1500000);
 }
+const OFFLINE_VIS_KEY = 'sshlink.session.hideOffline.cols';
+const OFFLINE_VIS_LEGACY_KEY = 'sshlink.session.hideOffline';
+const OFFLINE_COLS = ['ssh', 'serial', 'adb'];
+const OFFLINE_EYE_OPEN = '<svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/></svg>';
+const OFFLINE_EYE_CLOSED = '<svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 10.4c2.3 1.7 5.2 2.7 8.8 2.7s6.5-1 8.8-2.7"/><path d="M4.1 15.7l-1.4 2.2"/><path d="M8.3 17.2l-.7 2.6"/><path d="M12 17.7v2.7"/><path d="M15.7 17.2l.7 2.6"/><path d="M19.9 15.7l1.4 2.2"/></svg>';
+let hideOfflineCols = { ssh:false, serial:false, adb:false };
+try {
+  const raw = JSON.parse(localStorage.getItem(OFFLINE_VIS_KEY) || 'null');
+  if (raw && typeof raw === 'object'){
+    OFFLINE_COLS.forEach(k=>{ hideOfflineCols[k] = !!raw[k]; });
+  } else if (localStorage.getItem(OFFLINE_VIS_LEGACY_KEY) === '1'){
+    OFFLINE_COLS.forEach(k=>{ hideOfflineCols[k] = true; });
+  }
+} catch(e){}
+function offlineEyeHtml(col){
+  return '<button class="session-eye-btn session-col-eye" data-offline-eye="' + esc(col) + '" type="button" title="隐藏离线设备" aria-label="隐藏离线设备" aria-pressed="true">' + OFFLINE_EYE_OPEN + OFFLINE_EYE_CLOSED + '</button>';
+}
+window.__offlineEyeHtml = offlineEyeHtml;
+function toggleOfflineColumn(col){
+  if (!OFFLINE_COLS.includes(col)) return;
+  hideOfflineCols[col] = !hideOfflineCols[col];
+  try {
+    localStorage.setItem(OFFLINE_VIS_KEY, JSON.stringify(hideOfflineCols));
+    localStorage.removeItem(OFFLINE_VIS_LEGACY_KEY);
+  } catch(e){}
+  applyOfflineVisibility();
+}
+function sessionCardIsOnline(card){
+  const dot = card && card.querySelector('.session-ping');
+  return !!(dot && dot.classList.contains('on'));
+}
+function sortSessionListCards(){
+  if (!el.sessionList) return;
+  el.sessionList.querySelectorAll('.session-col-list').forEach(list=>{
+    const cards = [...list.querySelectorAll(':scope > .session-card')];
+    if (cards.length < 2) return;
+    const online = [], offline = [];
+    cards.forEach(card=>{ (sessionCardIsOnline(card) ? online : offline).push(card); });
+    const ordered = online.concat(offline);
+    let changed = false;
+    for (let i = 0; i < ordered.length; i++){
+      if (cards[i] !== ordered[i]){ changed = true; break; }
+    }
+    if (!changed) return;
+    const empty = list.querySelector(':scope > .offline-empty');
+    const frag = document.createDocumentFragment();
+    ordered.forEach(card=>frag.appendChild(card));
+    list.appendChild(frag);
+    if (empty) list.appendChild(empty);
+  });
+}
+function applyOfflineVisibility(){
+  if (!el.sessionList) return;
+  sortSessionListCards();
+  el.sessionList.querySelectorAll('.session-col').forEach(col=>{
+    const colKey = col.dataset.col || '';
+    const hideOffline = !!hideOfflineCols[colKey];
+    const eye = col.querySelector('[data-offline-eye]');
+    if (eye){
+      eye.classList.toggle('is-offline-hidden', hideOffline);
+      const label = hideOffline ? '显示离线设备' : '隐藏离线设备';
+      eye.title = label;
+      eye.setAttribute('aria-label', label);
+      eye.setAttribute('aria-pressed', hideOffline ? 'false' : 'true');
+    }
+    const list = col.querySelector('.session-col-list');
+    if (!list) return;
+    const cards = [...list.querySelectorAll(':scope > .session-card')];
+    let visible = 0;
+    cards.forEach(card=>{
+      const offline = !!card.querySelector('.session-ping.off');
+      const hide = hideOffline && offline;
+      card.classList.toggle('offline-hidden', hide);
+      if (!hide) visible++;
+    });
+    const count = col.querySelector('.session-col-count');
+    if (count) count.textContent = String(visible);
+    let empty = list.querySelector(':scope > .offline-empty');
+    if (!cards.length){
+      if (empty) empty.remove();
+      return;
+    }
+    if (!visible){
+      if (!empty){
+        empty = document.createElement('div');
+        empty.className = 'session-col-empty offline-empty';
+        empty.innerHTML = '暂无在线设备<br><span>点击右侧眼睛图标可显示离线设备</span>';
+        list.appendChild(empty);
+      }
+      empty.hidden = false;
+    } else if (empty){
+      empty.remove();
+    }
+  });
+  scheduleSessionDensity();
+}
+window.__applyOfflineVisibility = applyOfflineVisibility;
 
  
 function readCardSort(){
@@ -6552,6 +6809,41 @@ function setCardSort(mode){
 }
 
  
+function serialColumnCardsHtml(serials, sortMode, dragTip){
+  const saved = orderedCards(serials, sortMode).map(({p})=>`
+    <div class="session-card serial-session-card" data-kind="serial" data-sid="${esc(p.id)}" title="单击卡片打开串口标签${dragTip}">
+      <div class="session-card-headline">
+        <div class="session-note" title="${esc(p.note || p.port)}">${esc(p.note || p.port)}</div>
+        <span class="session-ping serial-ping" data-serial-ping="${esc(p.port)}" title="正在检测串口状态"></span>
+      </div>
+      <div class="session-card-meta">
+        <div class="session-addr" title="${esc(serialCardAddress(p))}"><span class="session-addr-text">${esc(serialCardAddress(p))}</span><span class="session-auth on serial-tag">串口</span></div>
+        <div class="session-actions">
+          <button class="mini-btn" data-sact="connect" data-sid="${esc(p.id)}" type="button">连接</button>
+          <button class="mini-btn" data-sact="edit" data-sid="${esc(p.id)}" type="button">编辑</button>
+          <button class="mini-btn" data-sact="del" data-sid="${esc(p.id)}" type="button">删除</button>
+        </div>
+      </div>
+    </div>`).join('');
+  const autoItems = serialDiscoveredAuto(serials);
+  const auto = autoItems.map(it=>{
+    const port = it.port;
+    return `
+    <div class="session-card serial-session-card auto-serial-card" data-kind="serial" data-auto-port="${esc(port)}" title="单击打开 ${esc(port)} 串口 · 1500000">
+      <div class="session-card-headline">
+        <div class="session-note" title="${esc(port)}">${esc(port)}</div>
+        <span class="session-ping serial-ping on" data-serial-ping="${esc(port)}" title="串口在线 · ${esc(port)}"></span>
+      </div>
+      <div class="session-card-meta">
+        <div class="session-addr" title="${esc(port)} · 1500000"><span class="session-addr-text">${esc(port)} · 1500000</span><span class="session-auth on serial-tag">串口</span></div>
+        <div class="session-actions">
+          <button class="mini-btn" data-auto-sact="connect" data-auto-port="${esc(port)}" type="button">连接</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  return { html: saved + auto, count: serials.length + autoItems.length };
+}
 function renderSessionHome(){
   if (!el.sessionList) return;
   const serials = loadSerialProfiles();
@@ -6560,7 +6852,6 @@ function renderSessionHome(){
   applyCardSortClass(sortMode);
   const dragTip = sortMode === 'custom' ? ' · 按住拖动可调整排序' : '';
   const sshOrdered = orderedCards(presetList, sortMode);
-  const serialOrdered = orderedCards(serials, sortMode);
   const sshHtml = sshOrdered.map(({p, i})=>{
     const authLabel = p.key ? '私钥' : (p.pass ? '密码' : '未设置');
     const authOn = !!(p.key || p.pass);
@@ -6580,21 +6871,7 @@ function renderSessionHome(){
       </div>
     </div>`;
   }).join('');
-  const serialHtml = serialOrdered.map(({p})=>`
-    <div class="session-card serial-session-card" data-kind="serial" data-sid="${esc(p.id)}" title="单击卡片打开串口标签${dragTip}">
-      <div class="session-card-headline">
-        <div class="session-note" title="${esc(p.note || p.port)}">${esc(p.note || p.port)}</div>
-        <span class="session-ping serial-ping" data-serial-ping="${esc(p.port)}" title="正在检测串口状态"></span>
-      </div>
-      <div class="session-card-meta">
-        <div class="session-addr" title="${esc(serialCardAddress(p))}"><span class="session-addr-text">${esc(serialCardAddress(p))}</span><span class="session-auth on serial-tag">串口</span></div>
-        <div class="session-actions">
-          <button class="mini-btn" data-sact="connect" data-sid="${esc(p.id)}" type="button">连接</button>
-          <button class="mini-btn" data-sact="edit" data-sid="${esc(p.id)}" type="button">编辑</button>
-          <button class="mini-btn" data-sact="del" data-sid="${esc(p.id)}" type="button">删除</button>
-        </div>
-      </div>
-    </div>`).join('');
+  const serialCards = serialColumnCardsHtml(serials, sortMode, dragTip);
   const emptySsh = '<div class="session-col-empty">暂无 SSH 会话<br><span>点击「添加会话」保存一台服务器</span></div>';
   const emptySerial = '<div class="session-col-empty">暂无串口会话<br><span>点击「添加会话」保存一个串口</span></div>';
   const prevDense = {ssh:false, serial:false};
@@ -6604,12 +6881,12 @@ function renderSessionHome(){
   });
   el.sessionList.innerHTML =
     '<div class="session-col" data-col="ssh">' +
-      '<div class="session-col-head"><span class="session-col-title">SSH</span><span class="session-col-count">' + presetList.length + '</span></div>' +
+      '<div class="session-col-head"><span class="session-col-title">SSH</span><span class="session-col-count">' + presetList.length + '</span><span class="session-col-line"></span>' + offlineEyeHtml('ssh') + '</div>' +
       '<div class="session-col-list' + (prevDense.ssh ? ' dense' : '') + '">' + (sshHtml || emptySsh) + '</div>' +
     '</div>' +
     '<div class="session-col" data-col="serial">' +
-      '<div class="session-col-head"><span class="session-col-title">串口</span><span class="session-col-count">' + serials.length + '</span></div>' +
-      '<div class="session-col-list' + (prevDense.serial ? ' dense' : '') + '">' + (serialHtml || emptySerial) + '</div>' +
+      '<div class="session-col-head"><span class="session-col-title">串口</span><span class="session-col-count">' + serialCards.count + '</span><span class="session-col-line"></span>' + offlineEyeHtml('serial') + '</div>' +
+      '<div class="session-col-list' + (prevDense.serial ? ' dense' : '') + '">' + (serialCards.html || emptySerial) + '</div>' +
     '</div>' +
     '<div class="session-col" data-col="adb">' + (window.__adbColumnHtml ? window.__adbColumnHtml() : '') + '</div>';
   bindSessionDrag();
@@ -6618,6 +6895,29 @@ function renderSessionHome(){
   refreshPresetStatuses();
   refreshSerialPresence();
   if (window.__adbAfterRender) window.__adbAfterRender();
+  applyOfflineVisibility();
+  scheduleSessionDensity();
+}
+function paintSerialColumn(){
+  if (!el.sessionList) return;
+  const col = el.sessionList.querySelector('.session-col[data-col="serial"]');
+  if (!col) return;
+  const list = col.querySelector('.session-col-list');
+  if (!list) return;
+  const serials = loadSerialProfiles();
+  const sortMode = readCardSort();
+  const dragTip = sortMode === 'custom' ? ' · 按住拖动可调整排序' : '';
+  const cards = serialColumnCardsHtml(serials, sortMode, dragTip);
+  const emptySerial = '<div class="session-col-empty">暂无串口会话<br><span>点击「添加会话」保存一个串口</span></div>';
+  const oldTop = list.scrollTop;
+  const dense = list.classList.contains('dense');
+  const countEl = col.querySelector('.session-col-count');
+  if (countEl) countEl.textContent = String(cards.count);
+  list.innerHTML = cards.html || emptySerial;
+  list.classList.toggle('dense', dense);
+  list.scrollTop = oldTop;
+  bindSessionDrag();
+  applySerialPresence();
   scheduleSessionDensity();
 }
 
@@ -6625,7 +6925,7 @@ let sessionDensityTimer = 0;
 function measureSessionDensity(){
   if (!el.sessionList || !el.sessionList.offsetParent) return;
   el.sessionList.querySelectorAll('.session-col-list').forEach(list=>{
-    const cards = [...list.querySelectorAll(':scope > .session-card')];
+    const cards = [...list.querySelectorAll(':scope > .session-card')].filter(c=>!c.classList.contains('offline-hidden'));
     if (!list.clientWidth || !cards.length){
       list.classList.remove('dense');
       return;
@@ -6650,17 +6950,38 @@ if (el.sessionList && window.ResizeObserver){
   densityObserver.observe(el.sessionList);
 }
 window.addEventListener('resize', scheduleSessionDensity);
+if (el.sessionList) el.sessionList.addEventListener('click', (e)=>{
+  const eye = e.target.closest('[data-offline-eye]');
+  if (!eye) return;
+  e.stopPropagation();
+  toggleOfflineColumn(eye.dataset.offlineEye || '');
+});
+applyOfflineVisibility();
 
 let sessDrag = null;
 let lastSessPress = { key:'', t:0 };
 let sessPressMoved = false;
 let lastSessConnect = { key:'', t:0 };
 function sessionCards(kind){
-  return [...el.sessionList.querySelectorAll('.session-card')].filter(c=>c.dataset.kind === kind);
+  return [...el.sessionList.querySelectorAll('.session-card')].filter(c=>c.dataset.kind === kind && !c.classList.contains('auto-serial-card') && !c.classList.contains('offline-hidden'));
+}
+function allSessionSavedCards(kind){
+  if (!el.sessionList) return [];
+  return [...el.sessionList.querySelectorAll('.session-card')].filter(c=>c.dataset.kind === kind && !c.classList.contains('auto-serial-card'));
+}
+function sessCardPos(card){
+  if (!card) return -1;
+  const kind = card.dataset.kind;
+  if (kind !== 'ssh' && kind !== 'serial') return -1;
+  if (kind === 'serial' && card.dataset.autoPort) return -1;
+  return allSessionSavedCards(kind).indexOf(card);
 }
 function bindSessionDrag(){
-  el.sessionList.querySelectorAll('.session-card:not(.adb-session-card)').forEach(card=>{
+  el.sessionList.querySelectorAll('.session-card:not(.adb-session-card):not(.auto-serial-card)').forEach(card=>{
     card.addEventListener('pointerdown', onSessDragDown);
+    card.addEventListener('pointerup', onSessPressUp);
+  });
+  el.sessionList.querySelectorAll('.session-card.auto-serial-card').forEach(card=>{
     card.addEventListener('pointerup', onSessPressUp);
   });
 }
@@ -6672,7 +6993,8 @@ function onSessPressUp(e){
   const card = e.currentTarget;
   if (!card || !el.sessionList.contains(card)) return;
   const kind = card.dataset.kind;
-  const key = kind === 'ssh' ? ('ssh:' + card.dataset.i) : (kind === 'serial' ? ('serial:' + card.dataset.sid) : ('adb:' + (card.dataset.serial || card.dataset.host || '')));
+  const autoPort = card.dataset.autoPort || '';
+  const key = kind === 'ssh' ? ('ssh:' + card.dataset.i) : (kind === 'serial' ? ('serial:' + (autoPort || card.dataset.sid)) : ('adb:' + (card.dataset.serial || card.dataset.host || '')));
   const now = Date.now();
    
   if (lastSessConnect.key === key && now - lastSessConnect.t < 400) return;
@@ -6685,6 +7007,7 @@ function onSessPressUp(e){
     const p = presetList[+card.dataset.i];
     if (p) connectSavedSession(p, +card.dataset.i);
   } else if (kind === 'serial'){
+    if (autoPort){ openSerialDiscovered(autoPort); return; }
     const p = loadSerialProfiles().find(x=>x.id === card.dataset.sid);
     if (p) openSerialProfile(p);
   }
@@ -6698,13 +7021,15 @@ function onSessDragDown(e){
   sessPressMoved = false;
   lastSessPress = { key, t:Date.now() };
   if (readCardSort() !== 'custom') return;
+  const fromPos = sessCardPos(card);
+  if (fromPos < 0) return;
   e.preventDefault();
   if (sessDrag) onSessDragCancel();
-  const cards = sessionCards(kind);
   sessDrag = {
     kind, card, key, sid:card.dataset.sid || '',
     sx:e.clientX, sy:e.clientY, scrollEl:card.closest('.session-col-list'),
-    active:false, fromPos:cards.indexOf(card), targetPos:-1, after:false, pid:e.pointerId
+    online:sessionCardIsOnline(card),
+    active:false, fromPos, targetPos:-1, after:false, pid:e.pointerId
   };
   try { card.setPointerCapture(e.pointerId); } catch(err){}
   card.addEventListener('lostpointercapture', onSessDragLost, {once:true});
@@ -6728,7 +7053,7 @@ function onSessDragMove(e){
   dragScrollTo(sessDrag.scrollEl, e.clientY);
   if (sessDrag.ghost)
     sessDrag.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.015)`;
-  const cards = sessionCards(sessDrag.kind);
+  const cards = sessionCards(sessDrag.kind).filter(c=>sessionCardIsOnline(c) === sessDrag.online);
   let target = null;
   const ghostRect = sessDrag.ghost ? sessDrag.ghost.getBoundingClientRect() : null;
   if (ghostRect){
@@ -6755,7 +7080,7 @@ function onSessDragMove(e){
     if (c !== target) c.classList.remove('drop-before','drop-after');
   });
   if (!target){ sessDrag.targetPos = -1; return; }
-  const targetPos = cards.indexOf(target);
+  const targetPos = sessCardPos(target);
   if (target !== sessDrag.card && targetPos >= 0){
     const after = targetPos > sessDrag.fromPos;
     target.classList.toggle('drop-after', after);
@@ -6809,27 +7134,28 @@ function onSessDragUp(e){
   endSessDragVisual();
   sessDrag = null;
   if (!drag.active || drag.targetPos < 0 || drag.targetPos === drag.fromPos) return;
+  const cards = allSessionSavedCards(drag.kind);
+  const fromPos = cards.indexOf(drag.card);
+  if (fromPos < 0) return;
   let pos = drag.targetPos + (drag.after ? 1 : 0);
-  if (pos === drag.fromPos || pos === drag.fromPos + 1) return;
+  if (pos === fromPos || pos === fromPos + 1) return;
+  const movedCard = cards.splice(fromPos, 1)[0];
+  if (fromPos < pos) pos--;
+  pos = Math.max(0, Math.min(pos, cards.length));
+  cards.splice(pos, 0, movedCard);
   if (drag.kind === 'serial'){
-    const list = loadSerialProfiles();
-    const moved = list.splice(drag.fromPos, 1)[0];
-    if (!moved) return;
-    if (drag.fromPos < pos) pos--;
-    pos = Math.max(0, Math.min(pos, list.length));
-    list.splice(pos, 0, moved);
-    saveSerialProfiles(list);
+    const profiles = loadSerialProfiles();
+    const byId = new Map(profiles.map(p=>[String(p.id), p]));
+    const next = cards.map(c=>byId.get(String(c.dataset.sid))).filter(Boolean);
+    if (next.length !== profiles.length) return;
+    saveSerialProfiles(next);
     renderPresetMenu();
     renderSessionHome();
     return;
   }
-  const list = presetList.slice();
-  const moved = list.splice(drag.fromPos, 1)[0];
-  if (!moved) return;
-  if (drag.fromPos < pos) pos--;
-  pos = Math.max(0, Math.min(pos, list.length));
-  list.splice(pos, 0, moved);
-  persistPresets(list);
+  const next = cards.map(c=>presetList[+c.dataset.i]).filter(Boolean);
+  if (next.length !== presetList.length) return;
+  persistPresets(next);
 }
 function onSessDragCancel(){
   detachSessDragEvents();
@@ -7054,6 +7380,11 @@ el.presetMenu.addEventListener('click', (e)=>{
   }
   const row = e.target.closest('.hist-row');
   if (!row) return;
+  if (row.dataset.autoPort){
+    hidePresetMenu();
+    openSerialDiscovered(row.dataset.autoPort);
+    return;
+  }
   if (row.dataset.sid){
     const p = loadSerialProfiles().find(x=>x.id === row.dataset.sid);
     hidePresetMenu();
@@ -7352,6 +7683,30 @@ function openSerialProfile(p){
   } catch(e){}
   openSerialTab(Object.assign({}, p), p.id);
 }
+function serialAutoConfig(port){
+  const last = serialLoadLast();
+  return Object.assign({}, last, {
+    port:serialPortKey(port),
+    baud:1500000,
+    dataBits:8,
+    parity:'none',
+    stop:'1',
+    flow:last.flow || 'none',
+    encoding:last.encoding || 'utf-8',
+    eol:last.eol || 'crlf',
+    hex:!!last.hex,
+    timestamp:last.timestamp !== false,
+    echo:!!last.echo,
+    autoscroll:true
+  });
+}
+function openSerialDiscovered(port){
+  const key = serialPortKey(port);
+  if (!key) return;
+  const cfg = serialAutoConfig(key);
+  serialSaveLast(cfg);
+  openSerialTab(cfg, '');
+}
 function editSerialProfile(p){
   if (!p) return;
   sessEditIndex = -1;
@@ -7478,7 +7833,7 @@ function openSessionModal(index, autoConnect){
   if (adbIpEl) adbIpEl.value = '';
   if (adbPortEl) adbPortEl.value = '5555';
   if (adbNoteEl) adbNoteEl.value = '';
-  fillAddSerialForm(serialLoadLast());
+  fillAddSerialForm(Object.assign({}, serialLoadLast(), {baud:1500000}));
   const p = sessEditIndex >= 0 ? presetList[sessEditIndex] : null;
   el.sessTitle.textContent = p ? '编辑会话' : '添加会话';
   
@@ -8039,6 +8394,10 @@ el.serialHostMenu.addEventListener('click', (e)=>{
   const row = e.target.closest('.hist-row');
   if (!row) return;
   closeSerialHostMenu();
+  if (row.dataset.hostAutoPort){
+    openSerialDiscovered(row.dataset.hostAutoPort);
+    return;
+  }
   if (row.dataset.hostSid){
     const p = loadSerialProfiles().find(x=>x.id === row.dataset.hostSid);
     if (p) openSerialProfile(p);
@@ -8597,6 +8956,11 @@ el.sessionList.addEventListener('click', (e)=>{
 });
 
 el.sessionList.addEventListener('click', (e)=>{
+  const autoBtn = e.target.closest('[data-auto-sact]');
+  if (autoBtn){
+    if (autoBtn.dataset.autoSact === 'connect') openSerialDiscovered(autoBtn.dataset.autoPort || '');
+    return;
+  }
   const btn = e.target.closest('[data-sact]');
   if (!btn) return;
   const p = loadSerialProfiles().find(x=>x.id === btn.dataset.sid);
@@ -12701,7 +13065,7 @@ scheduleCtrl();
 
 
  
-const apiBridge = { cfg:null, busy:false, busyAt:0, lastTry:0, snapBusy:false, snapAt:0 };
+const apiBridge = { cfg:null, busy:false, busyAt:0, lastTry:0, snapBusy:false, snapAt:0, adbAt:0 };
 
 function apiEl(id){ return document.getElementById(id); }
 
@@ -12756,23 +13120,41 @@ function apiRenderPane(){
   setChk('apiPermSerialCreate', c.serialCreate);
   setChk('apiPermSerialOpen', c.serialOpen);
   setChk('apiPermSerialDelete', c.serialDelete);
+  setChk('apiPermAdbView', c.adbView);
+  setChk('apiPermAdbControl', c.adbControl);
+  setChk('apiPermAdbReconnect', c.adbReconnect);
+  setChk('apiPermAdbShell', c.adbShell);
+  setChk('apiPermAdbApp', c.adbApp);
+  setChk('apiPermAdbFile', c.adbFile);
+  setChk('apiPermAdbProcess', c.adbProcess);
+  setChk('apiPermAdbInput', c.adbInput);
+  setChk('apiPermAdbScreenshot', c.adbScreenshot);
+  setChk('apiPermAdbReboot', c.adbReboot);
+  setChk('apiPermAdbBackup', c.adbBackup);
+  setChk('apiPermAdbScreen', c.adbScreen);
+  setChk('apiPermAdbRecord', c.adbRecord);
+  setChk('apiPermAdbCreate', c.adbCreate);
+  setChk('apiPermAdbOpen', c.adbOpen);
+  setChk('apiPermAdbDelete', c.adbDelete);
   setTxt('apiBase', c.base);
   setTxt('apiToken', c.token);
   const mcp = c.mcp || (c.base || '').replace(/\/api$/, '/mcp');
   setTxt('apiMcp', mcp);
   let ep = c.endpointPath || '';
-  ep = ep.replace(/^.*(?=\\SshLink\\api-endpoint\.json$)/i, '%LOCALAPPDATA%');
+  ep = ep.replace(/^.*(?=\\ONLYLINK\\api-endpoint\.json$)/i, '%LOCALAPPDATA%');
   setTxt('apiEndpointPath', ep);
   const off = !c.enabled;
   const sshOff = off || !c.view;
   const serialOff = off || !c.serialView;
+  const adbOff = off || !c.adbView;
   const setDisabled = (ids, disabled)=>{
     ids.forEach(id=>{ const n = apiEl(id); if (n) n.disabled = disabled; });
   };
-  setDisabled(['apiPermView','apiPermSerialView'], off);
+  setDisabled(['apiPermView','apiPermSerialView','apiPermAdbView'], off);
   setDisabled(['apiPermControl','apiPermReconnect','apiPermCommand','apiPermCreate','apiPermOpen','apiPermDelete'], sshOff);
   setDisabled(['apiPermResetPass'], off);
   setDisabled(['apiPermSerialControl','apiPermSerialReconnect','apiPermSerialCommand','apiPermSerialClearLog','apiPermSerialCreate','apiPermSerialOpen','apiPermSerialDelete'], serialOff);
+  setDisabled(['apiPermAdbControl','apiPermAdbReconnect','apiPermAdbShell','apiPermAdbApp','apiPermAdbFile','apiPermAdbProcess','apiPermAdbInput','apiPermAdbScreenshot','apiPermAdbReboot','apiPermAdbBackup','apiPermAdbScreen','apiPermAdbRecord','apiPermAdbCreate','apiPermAdbOpen','apiPermAdbDelete'], adbOff);
   if (typeof apiRefreshBrief === 'function') apiRefreshBrief();
 }
 
@@ -12780,6 +13162,7 @@ async function apiSaveConfig(){
   const on = !!(apiEl('apiEnabled') && apiEl('apiEnabled').checked);
   const view = !!(apiEl('apiPermView') && apiEl('apiPermView').checked);
   const serialView = !!(apiEl('apiPermSerialView') && apiEl('apiPermSerialView').checked);
+  const adbView = !!(apiEl('apiPermAdbView') && apiEl('apiPermAdbView').checked);
   const chk = (id, gate) => gate && !!(apiEl(id) && apiEl(id).checked);
   const control = chk('apiPermControl', view);
   const reconnect = chk('apiPermReconnect', view);
@@ -12795,12 +13178,32 @@ async function apiSaveConfig(){
   const serialCreate = chk('apiPermSerialCreate', serialView);
   const serialOpen = chk('apiPermSerialOpen', serialView);
   const serialDelete = chk('apiPermSerialDelete', serialView);
+  const adbControl = chk('apiPermAdbControl', adbView);
+  const adbReconnect = chk('apiPermAdbReconnect', adbView);
+  const adbShell = chk('apiPermAdbShell', adbView);
+  const adbApp = chk('apiPermAdbApp', adbView);
+  const adbFile = chk('apiPermAdbFile', adbView);
+  const adbProcess = chk('apiPermAdbProcess', adbView);
+  const adbInput = chk('apiPermAdbInput', adbView);
+  const adbScreenshot = chk('apiPermAdbScreenshot', adbView);
+  const adbReboot = chk('apiPermAdbReboot', adbView);
+  const adbBackup = chk('apiPermAdbBackup', adbView);
+  const adbScreen = chk('apiPermAdbScreen', adbView);
+  const adbRecord = chk('apiPermAdbRecord', adbView);
+  const adbCreate = chk('apiPermAdbCreate', adbView);
+  const adbOpen = chk('apiPermAdbOpen', adbView);
+  const adbDelete = chk('apiPermAdbDelete', adbView);
   const payload = { enabled:on, view:view, control:control, reconnect:reconnect, command:command,
                     create:create, open:open, delete:del, resetPassword:resetPassword,
                     serialView:serialView, serialControl:serialControl, serialReconnect:serialReconnect,
                     serialCommand:serialCommand,
                     serialClearLog:serialClearLog,
-                    serialCreate:serialCreate, serialOpen:serialOpen, serialDelete:serialDelete };
+                    serialCreate:serialCreate, serialOpen:serialOpen, serialDelete:serialDelete,
+                    adbView:adbView, adbControl:adbControl, adbReconnect:adbReconnect,
+                    adbShell:adbShell, adbApp:adbApp, adbFile:adbFile, adbProcess:adbProcess,
+                    adbInput:adbInput, adbScreenshot:adbScreenshot, adbReboot:adbReboot,
+                    adbBackup:adbBackup, adbScreen:adbScreen, adbRecord:adbRecord,
+                    adbCreate:adbCreate, adbOpen:adbOpen, adbDelete:adbDelete };
   try{
     const r = await apiFetch('/uiapi/config', {
       method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(payload)
@@ -12834,7 +13237,8 @@ function apiTail(s){
 function apiSessionInfo(s){
   const o = {
     no: s.no, kind: s.kind, note: s.note || '', state: s.mode || 'idle',
-    host: s.host || '', port: s.port || 0, user: s.user || '',
+    host: s.kind === 'adb' ? (s.adbSerial || s.host || '') : (s.host || ''),
+    port: s.kind === 'adb' ? 0 : (s.port || 0), user: s.user || '',
     cols: s.cols || 0, rows: s.rows || 0,
     rx: s.rx || 0, tx: s.tx || 0,
     serial: null, tail: apiTail(s)
@@ -12842,6 +13246,9 @@ function apiSessionInfo(s){
   if (s.kind === 'serial' || s.serial){
     const q = s.serial || {};
     o.serial = { port: q.port || '', baud: q.baud || 0, hex: !!q.hex, timestamp: q.timestamp !== false, echo: !!q.echo };
+  }
+  if (s.kind === 'adb'){
+    o.adb = { serial: o.host, view: s.adbView || '', model: s.adbModel || '' };
   }
   return o;
 }
@@ -12857,7 +13264,44 @@ function apiCards(){
     out.push({ kind:'serial', index:'s' + i, id:p.id, name:p.note || p.port,
                com:p.port, baud:+p.baud || 1500000 });
   });
+  let adbState = null;
+  try{ adbState = (typeof window.__adbApiState === 'function') ? window.__adbApiState() : null; }catch(e){ adbState = null; }
+  if (adbState){
+    const seen = new Set();
+    const devs = Array.isArray(adbState.devices) ? adbState.devices : [];
+    (adbState.hosts || []).forEach((h)=>{
+      const addr = String(h && h.addr || '').trim();
+      if (!addr || seen.has(addr)) return;
+      seen.add(addr);
+      const d = devs.find(x => x.serial === addr);
+      const online = !!(d && d.state === 'device');
+      out.push({ kind:'adb', index:'adb:' + addr, id:'adb:' + addr,
+                 name:h.note || (d && d.model) || addr, addr:addr, note:h.note || '',
+                 saved:true, online:online, serial:online ? addr : '', state:d ? d.state : 'offline',
+                 model:(d && d.model) || '', usb:!!(d && d.usb) });
+    });
+    devs.forEach((d)=>{
+      const serial = String(d && d.serial || '').trim();
+      if (!serial || seen.has(serial)) return;
+      const online = d.state === 'device';
+      if (!online && String(d.state || '').toLowerCase() === 'offline') return;
+      seen.add(serial);
+      out.push({ kind:'adb', index:'adb:' + serial, id:'adb:' + serial,
+                 name:d.model || serial, addr:serial, note:'', saved:false,
+                 online:online, serial:online ? serial : '', state:d.state || '',
+                 model:d.model || '', usb:!!d.usb });
+    });
+  }
   return out;
+}
+
+function apiAdbAddrFromAction(a){
+  let t = String(a && (a.host || a.addr) || '').trim();
+  if (!t){
+    t = String(a && (a.text || a.card) || '').trim();
+    if (t.startsWith('adb:')) t = t.slice(4);
+  }
+  return t.trim();
 }
 
 function apiSnapshot(){
@@ -12865,34 +13309,40 @@ function apiSnapshot(){
   const c = cfg || {};
   const allowSsh = !cfg || c.view !== false;
   const allowSerial = !cfg || c.serialView !== false;
+  const allowAdb = !cfg || c.adbView !== false;
+  const allowKind = (k)=> k === 'serial' ? allowSerial : (k === 'adb' ? allowAdb : allowSsh);
   const all = (sessions || []).filter(s => s && !s.closed);
-  let list = all.map(apiSessionInfo);
-  if (!allowSsh || !allowSerial){
-    list = list.filter(s => s.kind === 'serial' ? allowSerial : allowSsh);
-  }
-  const kinds = all.map(s => ({ no: s.no, kind: s.kind === 'serial' ? 'serial' : 'ssh' }));
-  const activeAllowed = active && !active.closed &&
-    (active.kind === 'serial' ? allowSerial : allowSsh);
+  const list = all.filter(s => allowKind(s.kind)).map(apiSessionInfo);
+  const kinds = all.map(s => ({ no: s.no, kind: s.kind === 'serial' ? 'serial' : (s.kind === 'adb' ? 'adb' : 'ssh') }));
+  const activeAllowed = active && !active.closed && allowKind(active.kind);
   const act = activeAllowed ? active.no : 0;
-  const sm = document.body.classList.contains('serial-mode') ? 'serial' : 'ssh';
+  const sm = document.body.classList.contains('serial-mode') ? 'serial' : (document.body.classList.contains('adb-mode') ? 'adb' : 'ssh');
   let ports = [];
   if (allowSerial){
     try{
       ports = (serialPortItems || []).map(p => ({ port: p.port || p.name || String(p), note: p.note || '' }));
     }catch(e){ ports = []; }
   }
-  const cards = apiCards().filter(card => card.kind === 'serial' ? allowSerial : allowSsh);
+  let adbInfo = { hosts: [], devices: [], discovered: [] };
+  if (allowAdb){
+    try{
+      if (typeof window.__adbApiState === 'function') adbInfo = window.__adbApiState() || adbInfo;
+    }catch(e){ adbInfo = { hosts: [], devices: [], discovered: [] }; }
+  }
+  const cards = apiCards().filter(card => card.kind === 'serial' ? allowSerial : (card.kind === 'adb' ? allowAdb : allowSsh));
   return {
     t:'state', app:'ONLYLINK', api:'1.0', ts: Date.now(),
     mode: sm, active: act,
     counts: {
       total: list.length,
-      ssh: list.filter(x => x.kind !== 'serial').length,
-      serial: list.filter(x => x.kind === 'serial').length
+      ssh: list.filter(x => x.kind !== 'serial' && x.kind !== 'adb').length,
+      serial: list.filter(x => x.kind === 'serial').length,
+      adb: list.filter(x => x.kind === 'adb').length
     },
     sessions: list,
     cards: cards,
     serialPorts: ports,
+    adb: adbInfo,
     sessionKinds: kinds
   };
 }
@@ -12914,12 +13364,15 @@ async function apiRunAction(a){
   let ok = false, message = '';
   try{
     const act = a.action;
+    const hintKind = String(a.kind || '').trim().toLowerCase();
+    const cardKey = String(a.text || a.card || '').trim();
+    const adbDirect = !a.session && (hintKind === 'adb' || cardKey.startsWith('adb:'));
     if (act === 'create'){
       const kind = String(a.kind || (a.com ? 'serial' : 'ssh')).toLowerCase();
       const cfg = apiBridge.cfg || {};
-      const allowed = kind === 'serial' ? cfg.serialCreate : cfg.create;
+      const allowed = kind === 'serial' ? cfg.serialCreate : (kind === 'adb' ? cfg.adbCreate : cfg.create);
       if (!allowed){
-        message = '权限不足：需要开启「' + (kind === 'serial' ? '串口新建会话' : 'SSH 新建会话') + '」';
+        message = '权限不足：需要开启「' + (kind === 'serial' ? '串口新建会话' : (kind === 'adb' ? 'ADB 新建会话' : 'SSH 新建会话')) + '」';
       } else if (kind === 'serial'){
         const com = String(a.com || '').trim().toUpperCase();
         if (!/^COM\d+$/.test(com)) message = '串口号应为 COM1 这类格式';
@@ -12928,6 +13381,16 @@ async function apiRunAction(a){
           const p = addSerialProfile({ port:com, baud:+a.baud || 1500000, note:String(a.name || '').trim() },
                                      old ? old.id : null);
           ok = true; message = (old ? '已更新串口卡片 ' : '已创建串口卡片 ') + (p.note || com);
+        }
+      } else if (kind === 'adb'){
+        if (typeof window.__adbAddHost !== 'function'){
+          message = 'ADB 模块尚未就绪';
+        } else {
+          const addr = String(a.host || a.addr || '').trim();
+          const note = String(a.name || '').trim();
+          const r = window.__adbAddHost(addr, note, false);
+          if (r && r.ok){ ok = true; message = '已创建 ADB 设备 ' + (note || r.addr || addr); }
+          else message = (r && r.error) || 'ADB 地址格式不正确，请使用 IP:端口';
         }
       } else {
         const host = String(a.host || '').trim();
@@ -12981,32 +13444,76 @@ async function apiRunAction(a){
           message = '已清空串口日志';
         }
       }
+    } else if ((act === 'disconnect' || act === 'reconnect') && adbDirect){
+      const cfg = apiBridge.cfg || {};
+      const addr = apiAdbAddrFromAction(a);
+      const allowed = act === 'disconnect' ? cfg.adbControl : cfg.adbReconnect;
+      if (!allowed){
+        message = '权限不足：需要开启「ADB ' + (act === 'disconnect' ? '断开连接' : '连接设备') + '」';
+      } else if (!addr){
+        message = '缺少 ADB 设备地址';
+      } else if (act === 'disconnect'){
+        if (typeof window.__adbApiDisconnect !== 'function') message = 'ADB 模块尚未就绪';
+        else {
+          const r = await window.__adbApiDisconnect(addr);
+          if (r && r.ok){ ok = true; message = r.msg || ('已断开 ' + addr); }
+          else message = (r && r.error) || '断开失败';
+        }
+      } else {
+        if (typeof window.__adbApiConnect !== 'function') message = 'ADB 模块尚未就绪';
+        else {
+          const r = await window.__adbApiConnect(addr, false);
+          if (r && r.ok){ ok = true; message = r.msg || ('已连接 ' + addr); }
+          else message = (r && r.error) || '连接失败';
+        }
+      }
     } else if (act === 'open' || act === 'delete'){
       const key = String(a.text || '');
       const card = apiCards().find(c => String(c.index) === key || c.id === key);
       if (!card) message = '卡片不存在：' + key;
       else {
         const cfg = apiBridge.cfg || {};
-        const serial = card.kind === 'serial';
-        const allowed = serial
-          ? (act === 'open' ? cfg.serialOpen : cfg.serialDelete)
-          : (act === 'open' ? cfg.open : cfg.delete);
-        if (!allowed){
-          message = '权限不足：需要开启「' + (serial ? '串口' : 'SSH') + (act === 'open' ? '打开会话' : '删除会话') + '」';
-        } else if (serial){
-          const p = (loadSerialProfiles() || []).find(x => x.id === card.id);
-          if (!p) message = '串口卡片不存在';
-          else if (act === 'open'){ openSerialProfile(p); ok = true; message = '正在打开 ' + (p.note || p.port); }
-          else { deleteSerialProfile(p.id); ok = true; message = '已删除 ' + (p.note || p.port); }
+        if (card.kind === 'adb'){
+          const allowed = act === 'open' ? cfg.adbOpen : cfg.adbDelete;
+          if (!allowed){
+            message = '权限不足：需要开启「ADB ' + (act === 'open' ? '打开会话' : '删除会话') + '」';
+          } else if (act === 'open'){
+            if (card.online && card.serial && typeof window.openAdbSession === 'function'){
+              window.openAdbSession(card.serial, card.model);
+              ok = true; message = '正在打开 ADB 设备 ' + (card.name || card.addr);
+            } else if (typeof window.__adbApiConnect === 'function'){
+              const r = await window.__adbApiConnect(card.addr, true);
+              if (r && r.ok){ ok = true; message = '正在连接并打开 ADB 设备 ' + (card.addr || card.name); }
+              else message = (r && r.error) || '连接失败';
+            } else message = 'ADB 模块尚未就绪';
+          } else if (!card.saved){
+            message = '未保存的 ADB 设备无需删除';
+          } else if (typeof window.__adbDeleteHosts === 'function'){
+            window.__adbDeleteHosts([card.addr]);
+            ok = true; message = '已删除 ' + (card.name || card.addr);
+          } else message = 'ADB 模块尚未就绪';
         } else {
-          const p = presetList[card.index];
-          if (!p) message = '卡片不存在';
-          else if (act === 'open'){ connectSavedSession(p, card.index); ok = true; message = '正在连接 ' + (p.note || p.host); }
-          else {
-            const list = presetList.slice();
-            list.splice(card.index, 1);
-            persistPresets(list);
-            ok = true; message = '已删除 ' + (p.note || p.host);
+          const serial = card.kind === 'serial';
+          const allowed = serial
+            ? (act === 'open' ? cfg.serialOpen : cfg.serialDelete)
+            : (act === 'open' ? cfg.open : cfg.delete);
+          if (!allowed){
+            message = '权限不足：需要开启「' + (serial ? '串口' : 'SSH') + (act === 'open' ? '打开会话' : '删除会话') + '」';
+          } else if (serial){
+            const p = (loadSerialProfiles() || []).find(x => x.id === card.id);
+            if (!p) message = '串口卡片不存在';
+            else if (act === 'open'){ openSerialProfile(p); ok = true; message = '正在打开 ' + (p.note || p.port); }
+            else { deleteSerialProfile(p.id); ok = true; message = '已删除 ' + (p.note || p.port); }
+          } else {
+            const p = presetList[card.index];
+            if (!p) message = '卡片不存在';
+            else if (act === 'open'){ connectSavedSession(p, card.index); ok = true; message = '正在连接 ' + (p.note || p.host); }
+            else {
+              const list = presetList.slice();
+              list.splice(card.index, 1);
+              persistPresets(list);
+              ok = true; message = '已删除 ' + (p.note || p.host);
+            }
           }
         }
       }
@@ -13014,59 +13521,77 @@ async function apiRunAction(a){
       const s = (sessions || []).find(x => x && !x.closed && x.no === a.session);
       if (!s){
         message = '会话不存在';
-      } else if (act === 'send'){
-        const cfg = apiBridge.cfg || {};
-        const serial = s.kind === 'serial';
-        if (!(serial ? cfg.serialCommand : cfg.command)){
-          message = '权限不足：需要开启「' + (serial ? '串口发送指令' : 'SSH 发送命令') + '」';
-        } else if (s.mode !== 'live') message = '会话未连接';
-        else {
-          let text = a.text || '';
-          if (!text){ message = '缺少 text'; }
-          else {
-            if (!/[\r\n]$/.test(text)) text += '\r';
-            onTermData(s, text);
-            ok = true; message = serial ? '串口指令已发送' : '已发送';
-          }
-        }
-      } else if (act === 'reconnect'){
-        const cfg = apiBridge.cfg || {};
-        const serial = s.kind === 'serial';
-        if (!(serial ? cfg.serialReconnect : cfg.reconnect)){
-          message = '权限不足：需要开启「' + (serial ? '串口重新连接' : 'SSH 重新连接') + '」';
-        } else {
-          try {
-            if (serial){
-              if (s.mode === 'live') apiSerialDisconnect(s);
-              cancelSerialReconnect(s);
-              s.serialManualStop = false;
-              s.serialAutoRetry = true;
-              openWS(s, serialOpenPayload(s));
-            } else {
-              if (s.mode === 'live') disconnectSessionKeepTab(s);
-              cancelReconnect(s);
-              s.manualDisconnect = false;
-              s.liveOnce = true;
-              s.sessionEnded = false;
-              s.manualRetry = true;
-              retryLostSession(s);
-            }
-            ok = true;
-            message = serial ? '正在重新打开串口' : '正在重新连接 SSH';
-          } catch(e){
-            message = '重新连接失败：' + String((e && e.message) || e);
-          }
-        }
-      } else if (act === 'disconnect'){
-        const cfg = apiBridge.cfg || {};
-        const serial = s.kind === 'serial';
-        if (!(serial ? cfg.serialControl : cfg.control)){
-          message = '权限不足：需要开启「' + (serial ? '串口关闭' : 'SSH 断开连接') + '」';
-        } else if (s.mode !== 'live'){ message = '会话未连接'; }
-        else if (serial){ apiSerialDisconnect(s); ok = true; message = '串口已关闭'; }
-        else { disconnectSessionKeepTab(s); ok = true; message = '已断开'; }
       } else {
-        message = '不支持的动作';
+        const cfg = apiBridge.cfg || {};
+        const kindKey = s.kind === 'serial' ? 'serial' : (s.kind === 'adb' ? 'adb' : 'ssh');
+        const kindName = kindKey === 'serial' ? '串口' : (kindKey === 'adb' ? 'ADB' : 'SSH');
+        const kindView = kindKey === 'serial' ? (cfg.serialView !== false) : (kindKey === 'adb' ? (cfg.adbView !== false) : (cfg.view !== false));
+        if (act === 'send'){
+          const allowed = kindView && (kindKey === 'serial' ? cfg.serialCommand : (kindKey === 'adb' ? cfg.adbShell : cfg.command));
+          if (!allowed){
+            message = '权限不足：需要开启「' + (kindKey === 'serial' ? '串口发送指令' : (kindKey === 'adb' ? 'ADB Shell 命令' : 'SSH 发送命令')) + '」';
+          } else if (kindKey === 'adb' && s.adbView !== 'shell'){
+            message = 'ADB 设备会话不支持发送命令，请使用 ADB Shell 会话';
+          } else if (s.mode !== 'live') message = kindKey === 'adb' ? 'ADB Shell 未连接' : '会话未连接';
+          else {
+            let text = a.text || '';
+            if (!text){ message = '缺少 text'; }
+            else {
+              if (!/[\r\n]$/.test(text)) text += '\r';
+              onTermData(s, text);
+              ok = true; message = kindKey === 'serial' ? '串口指令已发送' : (kindKey === 'adb' ? 'ADB 命令已发送' : '已发送');
+            }
+          }
+        } else if (act === 'reconnect'){
+          const allowed = kindView && (kindKey === 'serial' ? cfg.serialReconnect : (kindKey === 'adb' ? cfg.adbReconnect : cfg.reconnect));
+          if (!allowed){
+            message = '权限不足：需要开启「' + (kindKey === 'serial' ? '串口重新连接' : (kindKey === 'adb' ? 'ADB 连接设备' : 'SSH 重新连接')) + '」';
+          } else {
+            try {
+              if (kindKey === 'serial'){
+                if (s.mode === 'live') apiSerialDisconnect(s);
+                cancelSerialReconnect(s);
+                s.serialManualStop = false;
+                s.serialAutoRetry = true;
+                openWS(s, serialOpenPayload(s));
+              } else if (kindKey === 'adb'){
+                if (s.adbView !== 'shell'){ message = 'ADB 设备会话请改用设备地址执行 reconnect'; }
+                else {
+                  try { if (s.ws) s.ws.close(); } catch(e){}
+                  s.ws = null; s.wsReady = false;
+                  s.adbManual = false;
+                  connectAdbShell(s);
+                }
+              } else {
+                if (s.mode === 'live') disconnectSessionKeepTab(s);
+                cancelReconnect(s);
+                s.manualDisconnect = false;
+                s.liveOnce = true;
+                s.sessionEnded = false;
+                s.manualRetry = true;
+                retryLostSession(s);
+              }
+              if (!message){
+                ok = true;
+                message = kindKey === 'serial' ? '正在重新打开串口' : (kindKey === 'adb' ? '正在重新连接 ADB Shell' : '正在重新连接 SSH');
+              }
+            } catch(e){
+              message = '重新连接失败：' + String((e && e.message) || e);
+            }
+          }
+        } else if (act === 'disconnect'){
+          const allowed = kindView && (kindKey === 'serial' ? cfg.serialControl : (kindKey === 'adb' ? cfg.adbControl : cfg.control));
+          if (!allowed){
+            message = '权限不足：需要开启「' + (kindKey === 'serial' ? '串口关闭' : (kindKey === 'adb' ? 'ADB 断开连接' : 'SSH 断开连接')) + '」';
+          } else if (kindKey === 'adb' && s.adbView !== 'shell'){
+            message = 'ADB 设备会话请改用设备地址执行 disconnect';
+          } else if (s.mode !== 'live'){ message = '会话未连接'; }
+          else if (kindKey === 'serial'){ apiSerialDisconnect(s); ok = true; message = '串口已关闭'; }
+          else if (kindKey === 'adb'){ disconnectAdbShell(s); ok = true; message = 'ADB Shell 已断开'; }
+          else { disconnectSessionKeepTab(s); ok = true; message = '已断开'; }
+        } else {
+          message = '不支持的动作';
+        }
       }
     }
   }catch(e){ message = String((e && e.message) || e); }
@@ -13092,7 +13617,11 @@ async function apiPublish(){
   const c = apiBridge.cfg;
   if (!c.enabled) return;
 
-   
+  if (c.adbView !== false && now - apiBridge.adbAt > 3000){
+    apiBridge.adbAt = now;
+    try { if (typeof window.__adbApiPoll === 'function') window.__adbApiPoll(); } catch(e){}
+  }
+
   if (!apiBridge.snapBusy){
     apiBridge.snapBusy = true;
     apiBridge.snapAt = now;
@@ -13166,35 +13695,58 @@ function apiBriefText(){
   L.push('MCP 地址：' + mcp);
   L.push('访问令牌：' + token);
   L.push('鉴权方式：请求头 X-Api-Token: ' + token + '，或在地址后加 ?token=' + token);
-  L.push('端点文件：%LOCALAPPDATA%\\SshLink\\api-endpoint.json（端口变化时以该文件为准）');
+  L.push('端点文件：%LOCALAPPDATA%\\ONLYLINK\\api-endpoint.json（端口变化时以该文件为准）');
   L.push('当前权限（SSH）：查看信息（' + flag(c.view) + '）、发送命令（' + flag(c.command) + '）、断开连接（' + flag(c.control) +
          '）、重新连接（' + flag(c.reconnect) + '）、新建会话（' + flag(c.create) + '）、打开会话（' + flag(c.open) +
          '）、删除会话（' + flag(c.delete) + '）、重置密码（' + flag(c.resetPassword) + '）');
   L.push('当前权限（串口）：查看信息（' + flag(c.serialView) + '）、发送指令（' + flag(c.serialCommand) + '）、清空日志（' + flag(c.serialClearLog) +
          '）、关闭串口（' + flag(c.serialControl) + '）、重新连接（' + flag(c.serialReconnect) + '）、新建会话（' + flag(c.serialCreate) +
          '）、打开会话（' + flag(c.serialOpen) + '）、删除会话（' + flag(c.serialDelete) + '）');
+  L.push('当前权限（ADB）：查看信息（' + flag(c.adbView) + '）、断开连接（' + flag(c.adbControl) +
+         '）、连接设备（' + flag(c.adbReconnect) + '）、新建会话（' + flag(c.adbCreate) + '）、打开会话（' + flag(c.adbOpen) +
+         '）、删除会话（' + flag(c.adbDelete) + '）');
+  L.push('ADB 操作权限：Shell 命令（' + flag(c.adbShell) + '）、应用管理（' + flag(c.adbApp) + '）、文件管理（' + flag(c.adbFile) +
+         '）、进程管理（' + flag(c.adbProcess) + '）、按键输入（' + flag(c.adbInput) + '）、截图（' + flag(c.adbScreenshot) +
+         '）、重启关机（' + flag(c.adbReboot) + '）、分区备份（' + flag(c.adbBackup) + '）、投屏控制（' + flag(c.adbScreen) +
+         '）、录屏（' + flag(c.adbRecord) + '）');
   L.push('运行要求：ONLYLINK 保持运行；接口只监听本机 127.0.0.1，界面每秒上报状态，读到的是当前屏幕内容。');
   L.push('');
   L.push('接口一览：');
   L.push('GET  /api/health            存活检查，返回是否启用与端口（无需令牌）');
-  L.push('GET  /api/state             完整状态：模式、会话列表（按已授权类型过滤）、串口端口、cards 卡片列表');
+  L.push('GET  /api/state             完整状态：模式、会话列表、串口端口、ADB 设备、cards 卡片列表（按已授权类型过滤）');
   L.push('GET  /api/sessions          会话列表：no / kind / note / host / port / user / state / rx / tx');
   L.push('GET  /api/serial            串口状态与本机端口（需要串口查看信息权限）');
-  L.push('GET  /api/terminal?no=1     指定 SSH / 串口会话的最近 80 行终端文本，把 no 换成会话编号');
+  L.push('GET  /api/adb               已保存 ADB 设备、在线设备与发现结果（需要 ADB 查看信息权限）');
+  L.push('GET  /api/adb/actions       ADB 完整操作列表、参数说明与所需权限（需要 ADB 查看信息权限）');
+  L.push('POST /api/adb/exec          同步执行完整 ADB 操作，JSON 请求体与 /adb/api 一致：');
+  L.push('  Shell 命令 {"action":"shell","serial":"192.168.1.5:5555","cmd":"pm list packages"}');
+  L.push('  禁用应用 {"action":"app","op":"freeze","serial":"192.168.1.5:5555","pkg":"com.example.app"}');
+  L.push('  启用应用 {"action":"app","op":"unfreeze","serial":"192.168.1.5:5555","pkg":"com.example.app"}');
+  L.push('  应用操作 op=install|uninstall|open|clear|force-stop|export；应用列表 {"action":"apps","serial":"..."} 默认快速返回，加 "meta":true 加载名称与版本（首次较慢）');
+  L.push('  文件操作 {"action":"file","op":"push|pull|mkdir|remove|rename|touch|chmod","serial":"...",...}；列目录 {"action":"ls","serial":"...","path":"/sdcard"}');
+  L.push('  设备信息 {"action":"info","serial":"..."}；进程 {"action":"processes","serial":"..."}；输入 {"action":"input","serial":"...","cmd":"input keyevent 3"}');
+  L.push('  截图 {"action":"screenshot","serial":"..."} 返回 PNG base64；重启 {"action":"reboot","serial":"...","mode":"normal|recovery|bootloader|poweroff"}');
+  L.push('  其他：wm_size / foreground / appinfo / appperms / appcomps / appperm / processes / kill / procinfo / shot_save / partitions / backup_start / backup_job / backup_cancel / jobs / scrcpy_* / link_test / record_*，详见 GET /api/adb/actions');
+  L.push('  权限：查看类需要 ADB 查看信息；shell 需要 Shell 命令，app/appperm 需要应用管理，file 需要文件管理，kill 需要进程管理，input 需要按键输入，screenshot/shot_save 需要截图，reboot 需要重启关机，backup_* 需要分区备份，scrcpy_* 需要投屏控制，record_* 需要录屏；connect 需要连接设备，disconnect 需要断开连接');
+  L.push('GET  /api/terminal?no=1     指定 SSH / 串口 / ADB Shell 会话的最近 80 行终端文本，把 no 换成会话编号');
   L.push('GET  /api/action            待执行动作与最近回执（recent）');
   L.push('POST /api/action            发送动作，JSON 请求体，需要对应类型权限：');
   L.push('  SSH 发命令 {"action":"send","session":1,"text":"ls"}');
   L.push('  串口发指令 {"action":"send","session":2,"text":"AT+RST\\r\\n"}');
+  L.push('  ADB 发命令 {"action":"send","session":3,"text":"pm list packages"}');
   L.push('  断开连接 {"action":"disconnect","session":1}');
+  L.push('  ADB 断开设备 {"action":"disconnect","kind":"adb","addr":"192.168.1.5:5555"}');
+  L.push('  ADB 连接设备 {"action":"reconnect","kind":"adb","addr":"192.168.1.5:5555"}');
   L.push('  新建会话 {"action":"create","kind":"ssh","host":"10.0.0.5","port":22,"user":"root","name":"测试机"}');
   L.push('  串口会话 {"action":"create","kind":"serial","com":"COM3","baud":1500000,"name":"调试口"}');
-  L.push('  打开会话 {"action":"open","text":"0"}      text 填 cards[].index（SSH）或 cards[].id（串口）');
-  L.push('  删除会话 {"action":"delete","text":"0"}');
+  L.push('  ADB 设备 {"action":"create","kind":"adb","addr":"192.168.1.5:5555","name":"测试机"}');
+  L.push('  打开会话 {"action":"open","card":"0"}      card 填 cards[].index（SSH）或 cards[].id（串口 / ADB）');
+  L.push('  删除会话 {"action":"delete","card":"0"}');
   L.push('  清空串口日志 {"action":"clearlog","card":"sp_xxx"}');
   L.push('  重置密码 {"action":"setpass","card":"0","password":"新密码"}');
   L.push('');
   L.push('MCP（推荐）：在 AI 客户端的 MCP 设置里添加 Streamable HTTP 服务器，URL 填 ' + mcp + '，请求头 X-Api-Token: ' + token);
-  L.push('可用工具：sshlink_state / sshlink_terminal / sshlink_send（SSH 与串口）/ sshlink_disconnect / sshlink_reconnect / sshlink_create_card / sshlink_open_card / sshlink_delete_card / sshlink_clear_serial_log / sshlink_reset_password');
+  L.push('可用工具：onlylink_state / onlylink_adb / onlylink_adb_exec / onlylink_adb_shell / onlylink_terminal / onlylink_send（SSH / 串口 / ADB Shell）/ onlylink_disconnect / onlylink_reconnect / onlylink_create_card / onlylink_open_card / onlylink_delete_card / onlylink_clear_serial_log / onlylink_reset_password');
   L.push('配置片段：');
   L.push(apiMcpConfigText());
   L.push('');
@@ -13202,10 +13754,10 @@ function apiBriefText(){
   L.push('curl -H "X-Api-Token: ' + token + '" ' + base + '/state');
   L.push('');
   L.push('给 AI 的提示：');
-  L.push('1. 先请求 /api/state（或调用 sshlink_state）了解当前会话，sessions[].no 是会话编号，sessions[].kind 是 ssh 或 serial，tail 是终端片段。');
-  L.push('2. 需要更完整的输出时请求 /api/terminal?no=编号，一次最多返回 80 行；串口会话同样适用。');
-  L.push('3. SSH 动作看「发送命令 / 断开连接 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码」；串口动作看「发送指令 / 清空日志 / 关闭串口 / 重新连接 / 新建会话 / 打开会话 / 删除会话」，两组权限互不替代。');
-  L.push('4. 能用 MCP 就优先用 MCP，sshlink_send 会自动识别会话类型；执行结果会在返回文本里直接给出。');
+  L.push('1. 先请求 /api/state（或调用 onlylink_state）了解当前会话，sessions[].no 是会话编号，sessions[].kind 是 ssh / serial / adb，tail 是终端片段；adb 字段包含 ADB 在线设备与已保存地址。');
+  L.push('2. 需要更完整的输出时请求 /api/terminal?no=编号，一次最多返回 80 行；串口与 ADB Shell 会话同样适用。');
+  L.push('3. SSH 动作看「发送命令 / 断开连接 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码」；串口动作看「发送指令 / 清空日志 / 关闭串口 / 重新连接 / 新建会话 / 打开会话 / 删除会话」；ADB 动作看「断开连接 / 连接设备 / 新建会话 / 打开会话 / 删除会话」与「Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏」，三组权限互不替代；ADB 完整操作使用 POST /api/adb/exec 或 onlylink_adb_exec / onlylink_adb_shell。');
+  L.push('4. 能用 MCP 就优先用 MCP，onlylink_send 会自动识别会话类型，onlylink_adb 可直接查看 ADB 设备，onlylink_adb_shell 可直接执行 ADB Shell 命令，onlylink_adb_exec 可完成应用管理、文件、进程、截图、重启、投屏、录屏等全部 ADB 操作；执行结果会在返回文本里直接给出。');
   return L.join('\n');
 }
 
@@ -13244,6 +13796,8 @@ function apiRefreshBrief(){
   bindPermGroup('apiPermView',
     ['apiPermCommand','apiPermControl','apiPermReconnect','apiPermCreate','apiPermOpen','apiPermDelete']);  bindPermGroup('apiPermSerialView',
     ['apiPermSerialCommand','apiPermSerialClearLog','apiPermSerialControl','apiPermSerialReconnect','apiPermSerialCreate','apiPermSerialOpen','apiPermSerialDelete']);
+  bindPermGroup('apiPermAdbView',
+    ['apiPermAdbShell','apiPermAdbApp','apiPermAdbFile','apiPermAdbProcess','apiPermAdbInput','apiPermAdbScreenshot','apiPermAdbReboot','apiPermAdbBackup','apiPermAdbScreen','apiPermAdbRecord','apiPermAdbControl','apiPermAdbReconnect','apiPermAdbCreate','apiPermAdbOpen','apiPermAdbDelete']);
   let apiBooted = false;
   function bootApiBridge(){
     if (apiBooted) return;
@@ -13493,7 +14047,7 @@ function bindScriptDragSort(){
   document.addEventListener('visibilitychange', ()=>{ if (document.hidden) finish(); });
 }
 if (el.manageScriptList) bindScriptDragSort();
-const APP_VERSION = '6.0.0';
+const APP_VERSION = '7.0.0';
 const UPDATE_CACHE_KEY = 'sshlink.update.cache';
 const UPDATE_PROMPT_KEY = 'sshlink.update.prompted';
 const REPO_URL = 'https://github.com/Onlyoooooo/onlylink';

@@ -31,7 +31,7 @@
     '主窗口尚未就绪，暂时无法打开 ADB Shell':'Main window is not ready; cannot open ADB Shell yet',
 
     'ONLYLINK · 遥控':'ONLYLINK · Remote',
-    '正在读取设备…':'Reading device…', '设备总览':'Overview', '文件管理':'Files', '应用管理':'Apps',
+    '正在读取设备…':'Reading device…', '设备总览':'Overview', '本地终端':'Local terminal', '文件管理':'Files', '应用管理':'Apps',
     '进程管理':'Processes', '分区管理':'Partitions', '复制':'Copy', '清屏':'Clear screen', '重连':'Reconnect',
     '历史':'History', '快捷':'Quick', '↑ 上级':'↑ Up', '转到':'Go', '新建文件':'New file', '新建文件夹':'New folder',
     '上传文件':'Upload files', 'HEX 发送 / 显示':'HEX send / display', '时间戳':'Timestamp', '本地回显':'Local echo',
@@ -70,6 +70,9 @@
     '搜索应用名称 / 包名 / 路径':'Search app name / package / path', '搜索进程名 / PID / 用户':'Search process / PID / user',
     '支持选择多个 APK 或文件夹批量安装':'Select multiple APKs or a folder for batch install',
     '输入命令，Enter 发送':'Enter a command; press Enter to send', '历史命令':'Command history', '常用命令':'Quick commands',
+    '本地终端未连接':'Local terminal is not connected', '当前目录':'Current folder', '查看目录':'List files',
+    '网络配置':'Network config', '连通性测试':'Connectivity test', '当前用户':'Current user',
+    '环境变量':'Environment variables', '进程列表':'Process list', '监听端口':'Listening ports', '磁盘空间':'Disk drives',
     '复制选中内容；未选中时复制全部':'Copy selection, or all when nothing is selected',
     '回到顶部（HOME）':'Top (HOME)', '回到顶部':'Back to top', '跳到末尾（END）':'End (END)', '跳到末尾':'Jump to end',
     '点击切换内存占用排序':'Toggle memory sort', '最小化':'Minimize', '最大化 / 还原':'Maximize / Restore', '关闭':'Close',

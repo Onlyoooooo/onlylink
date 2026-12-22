@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
-<title>ONLYLINK V6.0</title>
+<title>ONLYLINK V7.0</title>
 <link rel="stylesheet" href="/vendor/xterm.css" />
 <link rel="stylesheet" href="/vendor/cm/codemirror.min.css" />
 <link rel="stylesheet" href="/style.css" />
@@ -18,7 +18,7 @@
       <img src="/app-icon.png" alt="" draggable="false">
     </span>
     <span class="brand-name">ONLYLINK</span>
-    <span class="brand-ver" id="brandVersion">V6.0</span>
+    <span class="brand-ver" id="brandVersion">V7.0</span>
   </div>
 
   <div class="topbar-right">
@@ -1473,6 +1473,30 @@
                     <label class="check-row"><input type="checkbox" id="apiPermSerialDelete" /> <span>删除会话</span></label>
                   </div>
                 </div>
+                <div class="api-perm-group">
+                  <div class="api-perm-group-head">
+                    <span class="api-perm-badge adb">ADB</span>
+                    <span class="api-perm-group-name">ADB 设备</span>
+                  </div>
+                  <div class="api-perm-grid">
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbView" /> <span>查看信息</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbShell" /> <span>Shell</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbControl" /> <span>断开连接</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbReconnect" /> <span>连接设备</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbCreate" /> <span>新建会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbOpen" /> <span>打开会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbDelete" /> <span>删除会话</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbApp" /> <span>应用管理</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbFile" /> <span>文件管理</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbProcess" /> <span>进程管理</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbInput" /> <span>按键输入</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbScreenshot" /> <span>截图</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbReboot" /> <span>重启关机</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbBackup" /> <span>分区备份</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbScreen" /> <span>投屏控制</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbRecord" /> <span>录屏</span></label>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1482,14 +1506,17 @@
           <div class="settings-card">
             <div class="settings-row">
               <div class="api-list">
-                <div class="api-item"><code>GET /api/state</code><span>完整状态：会话、终端片段、串口、卡片（按已授权类型过滤）</span></div>
+                <div class="api-item"><code>GET /api/state</code><span>完整状态：会话、终端片段、串口、ADB 设备、卡片（按已授权类型过滤）</span></div>
                 <div class="api-item"><code>GET /api/sessions</code><span>会话列表</span></div>
                 <div class="api-item"><code>GET /api/serial</code><span>串口状态与端口</span></div>
-                <div class="api-item"><code>GET /api/terminal?no=1</code><span>指定 SSH / 串口会话的终端文本</span></div>
+                <div class="api-item"><code>GET /api/adb</code><span>ADB 已保存设备与在线设备</span></div>
+                <div class="api-item"><code>GET /api/adb/actions</code><span>ADB 完整操作列表、参数说明与所需权限</span></div>
+                <div class="api-item"><code>POST /api/adb/exec</code><span>完整 ADB 操作：Shell 命令 / 应用禁用启用与卸载安装 / 文件管理 / 进程管理 / 输入 / 截图 / 重启 / 分区备份 / 投屏 / 录屏</span></div>
+                <div class="api-item"><code>GET /api/terminal?no=1</code><span>指定 SSH / 串口 / ADB Shell 会话的终端文本</span></div>
                 <div class="api-item"><code>GET /api/action</code><span>待执行动作与最近回执</span></div>
-                <div class="api-item"><code>POST /api/action</code><span>发送命令 / 串口发指令 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码</span></div>
+                <div class="api-item"><code>POST /api/action</code><span>发送命令 / 串口发指令 / ADB 连接与断开 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码</span></div>
               </div>
-              <div class="modal-hint">认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。响应不含已保存凭据。</div>
+              <div class="modal-hint">认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。POST /api/adb/exec 为同步完整 ADB 操作，需 ADB「查看信息」，并按操作需要对应的 ADB 操作权限（Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏）；连接与断开需要「连接设备 / 断开连接」。响应不含已保存凭据。</div>
             </div>
             <div class="settings-row">
               <div class="api-copyall">
@@ -1508,7 +1535,7 @@
                 <button class="mini-btn" id="apiCopyMcpUrl" type="button">复制地址</button>
                 <button class="mini-btn" id="apiCopyMcpConfig" type="button">复制 MCP 配置</button>
               </div>
-              <div class="modal-hint">MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口控制、会话管理与密码重置。</div>
+              <div class="modal-hint">MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口 / ADB 控制、完整 ADB 操作（Shell / 应用 / 文件 / 截图 / 重启 / 投屏 / 录屏等）、会话管理与密码重置。</div>
             </div>
           </div>
         </div>
@@ -1703,7 +1730,7 @@
             <img class="about-avatar" id="aboutAvatar" alt="ONLYLINK" draggable="false" hidden />
           </div>
           <div class="about-meta">
-            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V6.0</b></div>
+            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V7.0</b></div>
             <div class="about-meta-row"><span>功能实现</span><b>豆包 AI</b></div>
             <div class="about-meta-row"><span>测试人员</span><b>ONLY</b></div>
             <div class="about-meta-row"><span>项目地址</span><a class="about-link" id="aboutRepo" href="https://github.com/Onlyoooooo/onlylink" title="https://github.com/Onlyoooooo/onlylink">https://github.com/Onlyoooooo/onlylink</a></div>
@@ -1821,7 +1848,7 @@
   <div class="modal-card update-card">
     <div class="modal-head"><b id="updateTitle">发现新版本</b><span class="modal-x" id="updateX">✕</span></div>
     <div class="modal-body">
-      <div class="update-flow"><span id="updateFrom">V6.0</span><i>→</i><span class="update-new" id="updateTo">V6.0</span></div>
+      <div class="update-flow"><span id="updateFrom">V7.0</span><i>→</i><span class="update-new" id="updateTo">V7.0</span></div>
       <div class="update-prog" id="updateProg" hidden>
         <div class="update-bar"><i id="updateBar"></i></div>
         <div class="update-stat"><span id="updatePct">0%</span><span id="updateSpeed"></span></div>

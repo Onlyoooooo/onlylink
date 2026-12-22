@@ -1,9 +1,11 @@
 use axum::extract::ws::{Message, WebSocket};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -64,12 +66,16 @@ fn child_job() -> windows_sys::Win32::Foundation::HANDLE {
 }
 
 fn job_assign_child(child: &Child) {
+    job_assign_handle(child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE);
+}
+
+pub(crate) fn job_assign_handle(handle: windows_sys::Win32::Foundation::HANDLE) {
     let job = child_job();
-    if job.is_null() {
+    if job.is_null() || handle.is_null() {
         return;
     }
     unsafe {
-        let _ = AssignProcessToJobObject(job, child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE);
+        let _ = AssignProcessToJobObject(job, handle);
     }
 }
 
@@ -443,7 +449,7 @@ fn mdns_adb_candidates() -> Vec<(String, u16)> {
 
 fn parse_find_extra_ports(p: &Value) -> Vec<u16> {
     let mut out: Vec<u16> = Vec::new();
-    let mut add = |v: &Value, out: &mut Vec<u16>| {
+    let add = |v: &Value, out: &mut Vec<u16>| {
         let n = v
             .as_u64()
             .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
@@ -1920,7 +1926,7 @@ fn foreground(serial: &str) -> Value {
     })
 }
 
-fn apps(serial: &str) -> Value {
+fn apps(serial: &str, meta: bool) -> Value {
     let out = match adb_text(serial, &["shell", pm_packages_script()], 30000) {
         Ok((_, o, e)) => format!("{}{}", o, e),
         Err(e) => return json!({"ok":false, "error":e}),
@@ -1967,7 +1973,7 @@ fn apps(serial: &str) -> Value {
         }
     }
     remember_pkg_paths(serial, &map);
-    let metas = resolve_metas_parallel(serial, &map);
+    let metas = if meta { resolve_metas_parallel(serial, &map) } else { HashMap::new() };
     let mut list = Vec::new();
     for (pkg, path) in map {
         let (label, version) = metas.get(&pkg).cloned().unwrap_or_default();
@@ -2277,7 +2283,7 @@ fn parse_ps(out: &str) -> Vec<Value> {
     list
 }
 
-fn processes(serial: &str) -> Value {
+fn processes(serial: &str, meta: bool) -> Value {
     let out = sh_out(serial, "ps -A 2>/dev/null || ps");
     if out.trim().is_empty() {
         return json!({"ok":false, "error":"无法获取进程列表"});
@@ -2291,7 +2297,7 @@ fn processes(serial: &str) -> Value {
         }
         li = li2;
     }
-    let labels = resolve_process_labels(serial, &li);
+    let labels = if meta { resolve_process_labels(serial, &li) } else { HashMap::new() };
     for v in li.iter_mut() {
         let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
         let base = name.split(':').next().unwrap_or(name);
@@ -3077,21 +3083,10 @@ struct ScrcpyEntry {
     want_embed: bool,
     place: Option<ScrcpyPlace>,
     title: String,
-    args: Vec<String>,
-}
-
-struct ScrcpyClone {
-    serial: String,
-    child: Child,
-    pid: u32,
-    title: String,
-    args: Vec<String>,
 }
 
 static SCRCPY: OnceLock<Mutex<HashMap<String, ScrcpyEntry>>> = OnceLock::new();
-static SCRCPY_CLONES: OnceLock<Mutex<Vec<ScrcpyClone>>> = OnceLock::new();
 static SCRCPY_STARTING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-static CLONE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn scrcpy_map() -> &'static Mutex<HashMap<String, ScrcpyEntry>> {
     SCRCPY.get_or_init(|| Mutex::new(HashMap::new()))
@@ -3106,25 +3101,6 @@ impl Drop for ScrcpyStartGuard {
     fn drop(&mut self) {
         scrcpy_starting().lock().unwrap().remove(&self.0);
     }
-}
-
-fn clone_list() -> &'static Mutex<Vec<ScrcpyClone>> {
-    SCRCPY_CLONES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn kill_clones_for(serial: &str) {
-    let mut list = clone_list().lock().unwrap();
-    let mut keep = Vec::new();
-    for mut c in list.drain(..) {
-        if c.serial == serial {
-            let _ = c.child.kill();
-            let _ = c.child.wait();
-            let _ = crate::win::close_scrcpy_plus(&c.title);
-        } else {
-            keep.push(c);
-        }
-    }
-    *list = keep;
 }
 
 fn process_image_path(pid: u32) -> Option<String> {
@@ -3184,13 +3160,7 @@ fn cleanup_orphan_scrcpy() -> usize {
                     let m = scrcpy_map().lock().unwrap();
                     m.values().any(|e| e.pid == pid)
                 };
-                let managed_clone = if managed_map {
-                    true
-                } else {
-                    let c = clone_list().lock().unwrap();
-                    c.iter().any(|x| x.pid == pid)
-                };
-                if !managed_map && !managed_clone {
+                if !managed_map {
                     if let Some(path) = process_image_path(pid) {
                         if path.to_lowercase() == exe {
                             let parent_owner = ppid == me
@@ -3307,111 +3277,6 @@ fn spawn_scrcpy_args(args: &[String]) -> std::io::Result<Child> {
     job_assign_child(&child);
     Ok(child)
 }
-
-fn clone_scrcpy_from(serial: String, base_args: Vec<String>, source_title: String, source_pid: u32) -> Value {
-    let n = CLONE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let title = format!("ONLYLINK · scrcpy · {} · #{}", serial, n);
-    let mut args = base_args;
-    let mut replaced = false;
-    for i in 0..args.len() {
-        if args[i] == "--window-title" && i + 1 < args.len() {
-            args[i + 1] = title.clone();
-            replaced = true;
-            break;
-        }
-    }
-    if !replaced {
-        args.push("--window-title".into());
-        args.push(title.clone());
-    }
-    match spawn_scrcpy_args(&args) {
-        Ok(ch) => {
-            let pid = ch.id();
-            clone_list().lock().unwrap().push(ScrcpyClone {
-                serial: serial.clone(),
-                child: ch,
-                pid,
-                title: title.clone(),
-                args: args.clone(),
-            });
-            let title2 = title.clone();
-            std::thread::spawn(move || {
-                let wt = wide_str(&title2);
-                let mut new_h: isize = 0;
-                for _ in 0..40 {
-                    unsafe {
-                        let h = FindWindowW(std::ptr::null(), wt.as_ptr());
-                        if !h.is_null() {
-                            let mut wp: u32 = 0;
-                            GetWindowThreadProcessId(h, &mut wp);
-                            if wp == pid {
-                                new_h = h as isize;
-                                break;
-                            }
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                if new_h == 0 {
-                    return;
-                }
-                unsafe {
-                    let wt0 = wide_str(&source_title);
-                    let mut src = FindWindowW(std::ptr::null(), wt0.as_ptr());
-                    if src.is_null() {
-                        src = FindWindowW(std::ptr::null(), wide_str(&format!("ONLYLINK · scrcpy · {}", serial)).as_ptr());
-                    }
-                    let sa = GetSystemMetrics(16).max(640);
-                    let sb = GetSystemMetrics(17).max(420);
-                    let mut x = 80;
-                    let mut y = 80;
-                    if !src.is_null() {
-                        let mut r: RECT = std::mem::zeroed();
-                        if GetWindowRect(src, &mut r) != 0 {
-                            x = r.left + 36;
-                            y = r.top + 36;
-                        }
-                    }
-                    let _ = source_pid;
-                    let mut nr: RECT = std::mem::zeroed();
-                    if GetWindowRect(new_h as HWND, &mut nr) != 0 {
-                        let w = (nr.right - nr.left).max(200);
-                        let hh = (nr.bottom - nr.top).max(200);
-                        if x + w > sa - 8 {
-                            x = (sa - w - 8).max(8);
-                        }
-                        if y + hh > sb - 8 {
-                            y = (sb - hh - 8).max(8);
-                        }
-                    }
-                    SetWindowPos(new_h as HWND, std::ptr::null_mut(), x, y, 0, 0, 0x0001 | 0x0004 | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-                }
-            });
-            json!({"ok":true, "title":title, "pid":pid})
-        }
-        Err(e) => json!({"ok":false, "error": format!("无法复制投屏：{}", e)}),
-    }
-}
-
-pub fn clone_scrcpy_for_title(title: &str) -> Value {
-    let src = {
-        let m = scrcpy_map().lock().unwrap();
-        m.values().find(|e| e.title == title).map(|e| (e.title.clone(), e.args.clone(), e.pid))
-    };
-    if let Some((t, args, pid)) = src {
-        let serial = args.iter().position(|a| a == "--serial").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
-        return clone_scrcpy_from(serial, args, t, pid);
-    }
-    let csrc = {
-        let list = clone_list().lock().unwrap();
-        list.iter().find(|c| c.title == title).map(|c| (c.serial.clone(), c.args.clone(), c.title.clone(), c.pid))
-    };
-    if let Some((serial, args, t, pid)) = csrc {
-        return clone_scrcpy_from(serial, args, t, pid);
-    }
-    json!({"ok":false, "error":"未找到源投屏窗口"})
-}
-
 
 fn wide_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -3956,7 +3821,6 @@ fn scrcpy_start(p: &Value) -> Value {
                     want_embed,
                     place: None,
                     title: title.clone(),
-                    args: args.clone(),
                 },
             );
             if want_embed {
@@ -4052,18 +3916,6 @@ fn device_screen_size(serial: &str) -> (f64, f64) {
     (w, h)
 }
 
-fn scrcpy_clone_action(p: &Value) -> Value {
-    let serial = s(p, "serial");
-    let src = {
-        let m = scrcpy_map().lock().unwrap();
-        m.get(&serial).map(|e| (e.title.clone(), e.args.clone(), e.pid))
-    };
-    if let Some((t, args, pid)) = src {
-        return clone_scrcpy_from(serial, args, t, pid);
-    }
-    json!({"ok":false, "error":"scrcpy 未运行"})
-}
-
 fn detached_window_rect(main_hwnd: isize, dev_w: f64, dev_h: f64) -> (i32, i32, i32, i32) {
     let mut mr: RECT = unsafe { std::mem::zeroed() };
     let ex: u32 = 0;
@@ -4106,10 +3958,6 @@ unsafe fn place_detached_window(h: HWND, main_hwnd: isize, dev_w: f64, dev_h: f6
     }
 }
 
-unsafe fn layout_detached_window(h: HWND, main_hwnd: isize, dev_w: f64, dev_h: f64) {
-    place_detached_window(h, main_hwnd, dev_w, dev_h, true);
-}
-
 fn scrcpy_detach_action(serial: &str) -> Value {
     let (dev_w, dev_h) = device_screen_size(serial);
     let mut m = scrcpy_map().lock().unwrap();
@@ -4136,7 +3984,6 @@ fn scrcpy_detach_action(serial: &str) -> Value {
             e.attached = false;
             e.want_embed = false;
             e.place = None;
-            let title = e.title.clone();
             let pad_id = format!("pad_{}", clean_name(serial));
             let _ = crate::win::open_scrcpy_pad(&pad_id, serial);
             crate::win::close_detach_overlay(serial);
@@ -4194,7 +4041,6 @@ fn scrcpy_stop(serial: &str) -> Value {
     let _ = crate::win::close_scrcpy_pad(&format!("pad_{}", clean_name(serial)));
     crate::win::close_detach_overlay(serial);
     crate::win::close_scrcpy_plus_for_serial(serial);
-    kill_clones_for(serial);
     if removed {
         json!({"ok":true})
     } else {
@@ -4243,9 +4089,57 @@ fn scrcpy_status() -> Value {
         crate::win::close_detach_overlay(&k);
         crate::win::close_scrcpy_pad(&format!("pad_{}", clean_name(&k)));
         crate::win::close_scrcpy_plus_for_serial(&k);
-        kill_clones_for(&k);
     }
     json!({"ok":true, "running":running, "embedded":embedded, "detached":detached, "starting":starting})
+}
+
+fn shell_run(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    let mut cmd = s(p, "cmd");
+    if cmd.trim().is_empty() {
+        cmd = s(p, "command");
+    }
+    if serial.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少设备序列号"});
+    }
+    if cmd.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少命令"});
+    }
+    let timeout = p.get("timeout").and_then(|x| x.as_u64()).unwrap_or(30000).clamp(1000, 600000);
+    let root = p.get("root").and_then(|x| x.as_bool()).unwrap_or(false);
+    if root {
+        let (c, o) = root_sh(&serial, &cmd);
+        let ok = c == 0;
+        return json!({"ok":ok, "exit_code":c, "stdout":o, "stderr":"", "output":o, "error": if ok { String::new() } else { o.clone() }});
+    }
+    match adb_text(&serial, &["shell", &cmd], timeout) {
+        Ok((c, o, e)) => {
+            let ok = c == 0;
+            let output = if o.is_empty() { e.clone() } else if e.is_empty() { o.clone() } else { format!("{}{}", o, e) };
+            let err = if ok {
+                String::new()
+            } else if !e.trim().is_empty() {
+                e.trim().to_string()
+            } else if !o.trim().is_empty() {
+                o.trim().to_string()
+            } else {
+                format!("exit code {}", c)
+            };
+            json!({"ok":ok, "exit_code":c, "stdout":o, "stderr":e, "output":output, "error":err})
+        }
+        Err(e) => json!({"ok":false, "error":e}),
+    }
+}
+
+fn screenshot_json(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    if serial.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少设备序列号"});
+    }
+    match screenshot(&serial) {
+        Ok(b) => json!({"ok":true, "serial":serial, "format":"png", "size":b.len(), "base64":B64.encode(&b)}),
+        Err(e) => json!({"ok":false, "error":e}),
+    }
 }
 
 pub fn dispatch(p: &Value) -> Value {
@@ -4258,17 +4152,19 @@ pub fn dispatch(p: &Value) -> Value {
         "find" => find_devices(p),
         "info" => info(&s(p, "serial")),
         "wm_size" => wm_size(&s(p, "serial")),
-        "apps" => apps(&s(p, "serial")),
+        "apps" => apps(&s(p, "serial"), p.get("meta").and_then(|x| x.as_bool()).unwrap_or(true)),
         "foreground" => foreground(&s(p, "serial")),
         "appinfo" => appinfo(&s(p, "serial"), &s(p, "pkg")),
         "appperms" => app_perms(&s(p, "serial"), &s(p, "pkg")),
         "appcomps" => app_components(&s(p, "serial"), &s(p, "pkg")),
         "appperm" => app_perm_set(&s(p, "serial"), &s(p, "pkg"), &s(p, "perm"), s(p, "op") == "grant"),
         "app" => app_action(p),
-        "processes" => processes(&s(p, "serial")),
+        "processes" => processes(&s(p, "serial"), p.get("meta").and_then(|x| x.as_bool()).unwrap_or(true)),
         "kill" => kill_pid(&s(p, "serial"), p.get("pid").and_then(|x| x.as_i64()).unwrap_or(0)),
         "procinfo" => procinfo(&s(p, "serial"), p.get("pid").and_then(|x| x.as_i64()).unwrap_or(0)),
         "input" => input_cmd(&s(p, "serial"), &s(p, "cmd")),
+        "shell" => shell_run(p),
+        "screenshot" => screenshot_json(p),
         "ls" => ls_dir(&s(p, "serial"), &s(p, "path")),
         "file" => file_op(p),
         "shot_save" => shot_save(&s(p, "serial"), &s(p, "dir")),

@@ -96,6 +96,7 @@ window.addEventListener('message', (ev)=>{
     }
     if (m.vars && m.vars['--glass-a']) document.documentElement.dataset.glassClear = '1';
     try { if (shellState && shellState.term) shellState.term.options.theme = adbShellTheme(); } catch(e){}
+    try { if (localState && localState.term) localState.term.options.theme = adbShellTheme(); } catch(e){}
   } else if (m.type === 'adb-overlay'){
     S.parentOverlay = !!m.hidden;
     if (typeof syncRemoteOverlay === 'function') syncRemoteOverlay();
@@ -354,14 +355,16 @@ async function pollOnline(){
 
 function switchTab(tab){
   S.tab = tab;
-  if (tab !== 'shell'){ const fab = $('shellCopyFab'); if (fab) fab.hidden = true; closeCmdPop(); }
+  if (tab !== 'shell'){ const fab = $('shellCopyFab'); if (fab) fab.hidden = true; const h = $('shellSelHandles'); if (h) h.hidden = true; closeCmdPop(); }
+  if (tab !== 'local'){ const fab = $('localCopyFab'); if (fab) fab.hidden = true; const h = $('localSelHandles'); if (h) h.hidden = true; closeLocalCmdPop(); }
   document.querySelectorAll('.adb-tab[data-tab]').forEach((b)=>b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.adb-pane').forEach((p)=>p.classList.toggle('active', p.dataset.pane === tab));
   postParent({ type:'adb-tab', serial:SERIAL, tab });
   document.body.classList.toggle('remote-tab', tab === 'remote');
-  document.body.classList.toggle('shell-tab', tab === 'shell');
+  document.body.classList.toggle('shell-tab', tab === 'shell' || tab === 'local');
   if (tab !== 'remote') leaveRemoteTab();
   if (tab === 'shell') enterShellTab();
+  else if (tab === 'local') enterLocalTab();
   else if (tab === 'files') loadFiles(S.filesPath);
   else if (tab === 'apps'){ if (!S.apps.length) loadApps(); else renderApps(); }
   else if (tab === 'procs'){ if (!S.apps.length) loadApps(); loadProcs(); }
@@ -2292,9 +2295,29 @@ function scheduleRemoteFit(){
     if (S.tab === 'remote') fitRemoteStage();
   });
 }
+let adbTermFitRaf = 0;
+function fitAdbTerm(kind){
+  const st = kind === 'shell' ? shellState : localState;
+  if (!st || !st.term || !st.fit) return;
+  try { st.fit.fit(); } catch(e){}
+  if (kind === 'shell'){
+    try { syncShellCopyFab(); syncShellScrollbar(); } catch(e){}
+  } else {
+    try { syncLocalCopyFab(); syncLocalScrollbar(); } catch(e){}
+  }
+}
+function scheduleAdbTermFit(){
+  if (adbTermFitRaf) return;
+  adbTermFitRaf = requestAnimationFrame(()=>{
+    adbTermFitRaf = 0;
+    if (S.tab === 'shell') fitAdbTerm('shell');
+    else if (S.tab === 'local') fitAdbTerm('local');
+  });
+}
 function onRemoteResize(){
   scheduleRemoteFit();
   schedulePlace();
+  scheduleAdbTermFit();
 }
 function schedulePlace(){
   if (placeRaf) return;
@@ -2397,6 +2420,7 @@ function pauseRemote(){
 function resumeRemote(){
   S.parentSuspended = false;
   S.remotePaused = false;
+  scheduleAdbTermFit();
   if (S.tab === 'remote'){
     fitRemoteStage();
     if (!S.fgTimer) startFgTimer();
@@ -3115,6 +3139,7 @@ function initShellTab(){
       });
     } catch(e){}
     st.term = term; st.fit = fit; st.opened = true;
+    bindAdbTermPointer('shell', term, host);
     try {
       if (window.ResizeObserver){
         st.ro = new ResizeObserver(()=>{ if (S.tab === 'shell'){ try { if (st.fit) st.fit.fit(); } catch(e){} } });
@@ -3123,7 +3148,7 @@ function initShellTab(){
     } catch(e){}
     connectAdbShellInFrame();
   }
-  requestAnimationFrame(()=>{ try { if (st.fit) st.fit.fit(); } catch(e){} try { if (st.term) st.term.focus(); } catch(e){} });
+  requestAnimationFrame(()=>{ try { if (st.fit) st.fit.fit(); } catch(e){} try { if (st.term) st.term.focus(); } catch(e){} syncShellCopyFab(); scheduleAdbTermFit(); });
 }
 function enterShellTab(){ initShellTab(); }
 function syncShellScrollbar(){
@@ -3243,13 +3268,248 @@ function shellCopySelection(){
   try { t.clearSelection(); } catch(e){}
   syncShellCopyFab();
 }
-function syncShellCopyFab(){
-  const fab = $('shellCopyFab');
-  const t = shellState.term;
+const adbActiveEdge = { shell:'end', local:'end' };
+const adbPointerDown = { shell:null, local:null };
+let adbSelDrag = null;
+function adbSelUi(kind){
+  if (kind === 'shell'){
+    return { term:shellState.term, fab:$('shellCopyFab'), handles:$('shellSelHandles'), start:$('shellSelStart'), end:$('shellSelEnd') };
+  }
+  return { term:localState.term, fab:$('localCopyFab'), handles:$('localSelHandles'), start:$('localSelStart'), end:$('localSelEnd') };
+}
+function adbSyncForKind(kind){
+  if (kind === 'shell') syncShellCopyFab();
+  else syncLocalCopyFab();
+}
+function adbLastSelectedCell(term, end){
+  if (end.x >= term.cols) return { x:Math.max(0, term.cols - 1), y:end.y };
+  if (end.x > 0) return { x:end.x - 1, y:end.y };
+  return { x:Math.max(0, term.cols - 1), y:Math.max(0, end.y - 1) };
+}
+function adbCellAfter(term, cell){
+  return { x:Math.min(term.cols, cell.x + 1), y:cell.y };
+}
+function adbCellCompare(a, b){
+  return (a.y - b.y) || (a.x - b.x);
+}
+function adbTermSelectionBounds(term){
+  try {
+    if (!term || !term.element || !term.cols || !term.rows) return null;
+    const screen = term.element.querySelector('.xterm-screen');
+    if (!screen) return null;
+    const r = screen.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const cw = r.width / term.cols, ch = r.height / term.rows;
+    const pos = term.getSelectionPosition && term.getSelectionPosition();
+    if (!pos || !pos.start || !pos.end) return null;
+    const endCell = adbLastSelectedCell(term, pos.end);
+    const vpY = (term.buffer && term.buffer.active && term.buffer.active.viewportY) || 0;
+    const topLine = Math.min(pos.start.y, endCell.y) - vpY;
+    const bottomLine = Math.max(pos.start.y, endCell.y) - vpY;
+    if (bottomLine < 0 || topLine > term.rows - 1) return null;
+    const top = Math.max(0, topLine);
+    const bottom = Math.min(term.rows - 1, bottomLine);
+    const leftCol = Math.max(0, Math.min(pos.start.x, endCell.x));
+    const rightCol = Math.min(term.cols, Math.max(pos.start.x, endCell.x) + 1);
+    return {
+      left: r.left + leftCol * cw,
+      right: r.left + rightCol * cw,
+      top: r.top + top * ch,
+      bottom: r.top + (bottom + 1) * ch,
+      screenLeft: r.left,
+      screenTop: r.top,
+      screenBottom: r.bottom,
+      cw: cw,
+      ch: ch,
+      vpY: vpY,
+      startCell: { x:pos.start.x, y:pos.start.y },
+      endCell: endCell
+    };
+  } catch(e){ return null; }
+}
+function adbTermCellAtPoint(term, clientX, clientY){
+  const screen = term.element && term.element.querySelector('.xterm-screen');
+  if (!screen || !term.cols || !term.rows) return null;
+  const r = screen.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const cw = r.width / term.cols, ch = r.height / term.rows;
+  const vpY = (term.buffer && term.buffer.active && term.buffer.active.viewportY) || 0;
+  const col = Math.max(0, Math.min(term.cols - 1, Math.floor((clientX - r.left) / cw)));
+  const row = Math.max(0, Math.min(term.rows - 1, Math.floor((clientY - r.top) / ch)));
+  return { x:col, y:row + vpY };
+}
+function adbSetActiveEdgeFromPoint(kind, clientX, clientY){
+  const ui = adbSelUi(kind);
+  const term = ui.term;
+  if (!term) return;
+  const b = adbTermSelectionBounds(term);
+  if (!b) return;
+  const sx = b.screenLeft + (b.startCell.x + 0.5) * b.cw;
+  const sy = b.screenTop + (b.startCell.y - b.vpY + 0.5) * b.ch;
+  const ex = b.screenLeft + (b.endCell.x + 0.5) * b.cw;
+  const ey = b.screenTop + (b.endCell.y - b.vpY + 0.5) * b.ch;
+  const ds = (clientX - sx) * (clientX - sx) + (clientY - sy) * (clientY - sy);
+  const de = (clientX - ex) * (clientX - ex) + (clientY - ey) * (clientY - ey);
+  adbActiveEdge[kind] = ds <= de ? 'start' : 'end';
+}
+function adbUpdateSelectionDrag(clientX, clientY){
+  const drag = adbSelDrag;
+  if (!drag) return;
+  const term = drag.term;
+  const cell = adbTermCellAtPoint(term, clientX, clientY);
+  if (!cell) return;
+  let start, end;
+  if (drag.edge === 'start'){
+    const fixedLast = adbLastSelectedCell(term, drag.end);
+    if (adbCellCompare(cell, fixedLast) <= 0){
+      start = cell;
+      end = drag.end;
+    } else {
+      start = fixedLast;
+      end = adbCellAfter(term, cell);
+    }
+  } else {
+    if (adbCellCompare(cell, drag.start) >= 0){
+      start = drag.start;
+      end = adbCellAfter(term, cell);
+    } else {
+      start = cell;
+      end = adbCellAfter(term, drag.start);
+    }
+  }
+  const len = term.cols * (end.y - start.y) + (end.x - start.x);
+  if (len <= 0) return;
+  try { term.select(start.x, start.y, len); } catch(e){}
+  adbSyncForKind(drag.kind);
+}
+function adbStartSelectionDrag(e, kind, edge){
+  if (!e || e.button !== 0) return;
+  const ui = adbSelUi(kind);
+  const term = ui.term;
+  if (!term) return;
+  const pos = term.getSelectionPosition && term.getSelectionPosition();
+  if (!pos || !pos.start || !pos.end) return;
+  e.preventDefault();
+  e.stopPropagation();
+  adbSelDrag = { kind, term, edge, start:pos.start, end:pos.end };
+  adbActiveEdge[kind] = edge;
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch(err){}
+  document.body.classList.add('term-sel-dragging');
+  if (ui.fab) ui.fab.hidden = true;
+  adbUpdateSelectionDrag(e.clientX, e.clientY);
+}
+function adbEndSelectionDrag(e){
+  const drag = adbSelDrag;
+  if (!drag) return;
+  if (e && e.clientX !== undefined) adbUpdateSelectionDrag(e.clientX, e.clientY);
+  adbSelDrag = null;
+  document.body.classList.remove('term-sel-dragging');
+  adbSyncForKind(drag.kind);
+}
+function syncAdbTermCopyUi(kind){
+  const ui = adbSelUi(kind);
+  const term = ui.term, fab = ui.fab;
   if (!fab) return;
+  const visible = S.tab === kind && term && term.element && term.element.isConnected && term.element.offsetParent;
   let has = false;
-  try { has = !!(t && t.hasSelection && t.hasSelection()); } catch(e){}
-  fab.hidden = !has;
+  try { has = !!(visible && term.hasSelection && term.hasSelection()); } catch(e){}
+  if (!has){
+    fab.hidden = true;
+    if (ui.handles) ui.handles.hidden = true;
+    return;
+  }
+  const b = adbTermSelectionBounds(term);
+  if (!b){
+    fab.hidden = true;
+    if (ui.handles) ui.handles.hidden = true;
+    return;
+  }
+  if (ui.handles){
+    ui.handles.hidden = false;
+    const place = (node, x, y)=>{
+      if (!node) return;
+      node.style.left = Math.round(x - 6.5) + 'px';
+      node.style.top = Math.round(y + (b.ch - 24) / 2) + 'px';
+    };
+    place(ui.start, b.left + 3, b.top);
+    place(ui.end, b.right - 3, b.bottom - b.ch);
+  }
+  if (adbSelDrag && adbSelDrag.kind === kind){ fab.hidden = true; return; }
+  const active = adbActiveEdge[kind] === 'start' ? 'start' : 'end';
+  const cell = active === 'start' ? b.startCell : b.endCell;
+  const cellLeft = b.screenLeft + cell.x * b.cw;
+  const cellRight = cellLeft + b.cw;
+  const cellTop = b.screenTop + (cell.y - b.vpY) * b.ch;
+  const cellBottom = cellTop + b.ch;
+  fab.hidden = false;
+  const fw = fab.offsetWidth || 44, fh = fab.offsetHeight || 24;
+  let left, top;
+  if (active === 'start'){
+    left = cellLeft + 6;
+    top = cellTop - fh - 6;
+  } else {
+    left = cellRight - fw - 6;
+    top = cellBottom + 6;
+    if (top + fh > b.screenBottom - 2){
+      top = cellTop - fh - 6;
+      if (top < 8) top = Math.max(8, b.top - fh - 6);
+    }
+  }
+  left = Math.max(8, Math.min(window.innerWidth - fw - 8, left));
+  top = Math.max(8, Math.min(window.innerHeight - fh - 8, top));
+  fab.style.left = Math.round(left) + 'px';
+  fab.style.top = Math.round(top) + 'px';
+}
+function syncShellCopyFab(){
+  syncAdbTermCopyUi('shell');
+}
+function bindAdbTermPointer(kind, term, host){
+  if (!host) return;
+  host.addEventListener('pointerdown', (e)=>{
+    if (e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest('.term-sel-handle, .adb-shell-copyfab')) return;
+    adbPointerDown[kind] = { id:e.pointerId, x:e.clientX, y:e.clientY };
+  }, true);
+}
+function bindAdbSelectionUi(){
+  [['shell',$('shellSelStart')],['shell',$('shellSelEnd')],['local',$('localSelStart')],['local',$('localSelEnd')]].forEach(([kind,node])=>{
+    if (!node) return;
+    node.addEventListener('pointerdown', (e)=>adbStartSelectionDrag(e, kind, node.dataset.edge));
+  });
+  document.addEventListener('pointermove', (e)=>{
+    ['shell','local'].forEach((kind)=>{
+      const d = adbPointerDown[kind];
+      if (!d || d.id !== e.pointerId) return;
+      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 2) d.moved = true;
+      if (d.moved){
+        adbSetActiveEdgeFromPoint(kind, e.clientX, e.clientY);
+        adbSyncForKind(kind);
+      }
+    });
+    if (!adbSelDrag) return;
+    e.preventDefault();
+    adbUpdateSelectionDrag(e.clientX, e.clientY);
+  }, { passive:false });
+  const finishPointer = (e)=>{
+    ['shell','local'].forEach((kind)=>{
+      const d = adbPointerDown[kind];
+      if (!d || d.id !== e.pointerId) return;
+      adbPointerDown[kind] = null;
+      adbSetActiveEdgeFromPoint(kind, e.clientX, e.clientY);
+      adbSyncForKind(kind);
+    });
+    if (adbSelDrag) adbEndSelectionDrag(e);
+  };
+  document.addEventListener('pointerup', finishPointer);
+  document.addEventListener('pointercancel', (e)=>{
+    ['shell','local'].forEach((kind)=>{ if (adbPointerDown[kind] && adbPointerDown[kind].id === e.pointerId) adbPointerDown[kind] = null; });
+    if (adbSelDrag) adbEndSelectionDrag(e);
+  });
+  window.addEventListener('resize', ()=>{
+    if (adbSelDrag){ adbEndSelectionDrag(); return; }
+    adbSyncForKind('shell');
+    adbSyncForKind('local');
+  });
 }
 function closeCmdPop(){
   const pop = $('shellCmdPop');
@@ -3399,13 +3659,38 @@ function renderCmdPop(mode){
 }
 if ($('shellCmdQuick')) $('shellCmdQuick').addEventListener('click', (e)=>{ e.stopPropagation(); renderCmdPop('quick'); });
 if ($('shellCmdHist')) $('shellCmdHist').addEventListener('click', (e)=>{ e.stopPropagation(); renderCmdPop('hist'); });
-if ($('shellCmdInput')) $('shellCmdInput').addEventListener('keydown', (e)=>{
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  const v = $('shellCmdInput').value;
-  if (!v.trim()) return;
-  if (shellSend(v)){ shellHistPush(v); $('shellCmdInput').value = ''; closeCmdPop(); }
-});
+let shellCmdHistPos = -1;
+let shellCmdHistDraft = '';
+if ($('shellCmdInput')){
+  const inp = $('shellCmdInput');
+  inp.addEventListener('input', ()=>{ shellCmdHistPos = -1; shellCmdHistDraft = inp.value; });
+  inp.addEventListener('keydown', (e)=>{
+    const h = shellHistory();
+    if (e.key === 'ArrowUp'){
+      if (!h.length) return;
+      e.preventDefault();
+      if (shellCmdHistPos < 0) shellCmdHistDraft = inp.value;
+      shellCmdHistPos = Math.min(h.length - 1, shellCmdHistPos + 1);
+      inp.value = h[shellCmdHistPos];
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      return;
+    }
+    if (e.key === 'ArrowDown'){
+      if (shellCmdHistPos < 0) return;
+      e.preventDefault();
+      shellCmdHistPos--;
+      inp.value = shellCmdHistPos < 0 ? shellCmdHistDraft : (h[shellCmdHistPos] || '');
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      return;
+    }
+    if (e.key === 'Escape'){ closeCmdPop(); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = inp.value;
+    if (!v.trim()) return;
+    if (shellSend(v)){ shellHistPush(v); inp.value = ''; shellCmdHistPos = -1; shellCmdHistDraft = ''; closeCmdPop(); }
+  });
+}
 if ($('shellCopyFab')) $('shellCopyFab').addEventListener('mousedown', (e)=>{ e.preventDefault(); });
 if ($('shellCopyFab')) $('shellCopyFab').addEventListener('click', (e)=>{ e.stopPropagation(); shellCopySelection(); });
 document.addEventListener('mousedown', (e)=>{
@@ -3414,6 +3699,491 @@ document.addEventListener('mousedown', (e)=>{
   if (pop.contains(e.target)) return;
   if (e.target === $('shellCmdQuick') || e.target === $('shellCmdHist')) return;
   closeCmdPop();
+});
+
+const localState = { term: null, fit: null, ws: null, opened: false, ro: null, retry: 0, timer: 0, manual: false };
+function setLocalState(txt, cls){
+  const el = $('localState');
+  if (el){ el.textContent = txt; el.classList.toggle('adb-shell-on', cls === 'on'); }
+}
+function localWsUrl(){
+  const cols = (localState.term && localState.term.cols) || 120;
+  const rows = (localState.term && localState.term.rows) || 30;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return proto + '//' + location.host + '/local/shell/ws?cols=' + cols + '&rows=' + rows;
+}
+function sendLocalResize(){
+  const st = localState;
+  try { if (st.fit) st.fit.fit(); } catch(e){}
+  try {
+    if (st.term && st.ws && st.ws.readyState === 1) st.ws.send(JSON.stringify({ t:'resize', cols:st.term.cols, rows:st.term.rows }));
+  } catch(e){}
+}
+function connectLocalShell(){
+  const st = localState;
+  if (st.ws && (st.ws.readyState === 0 || st.ws.readyState === 1)) return;
+  setLocalState('正在连接…');
+  const ws = new WebSocket(localWsUrl());
+  st.ws = ws;
+  ws.onopen = ()=>{
+    if (st.ws !== ws) return;
+    st.retry = 0;
+    st.manual = false;
+    setLocalState('已连接', 'on');
+    sendLocalResize();
+    try { st.term.focus(); } catch(e){}
+  };
+  ws.onmessage = (ev)=>{
+    if (st.ws !== ws) return;
+    let m; try { m = JSON.parse(ev.data); } catch(e){ return; }
+    if (m.t === 'out'){
+      if (st.term){
+        const raw = String(m.d || '');
+        if (!st.hlState) st.hlState = { list:[] };
+        st.term.write(window.__adbHlRender ? window.__adbHlRender(raw, st.hlState) : raw);
+        syncLocalScrollbar();
+      }
+    } else if (m.t === 'exit'){
+      if (st.term) st.term.write('\r\n\x1b[2m[本地终端已退出]\x1b[0m\r\n');
+      setLocalState('已退出');
+    }
+  };
+  ws.onerror = ()=>{};
+  ws.onclose = ()=>{
+    if (st.ws !== ws) return;
+    st.ws = null;
+    if (st.manual || st.timer) return;
+    if (st.retry < 6){
+      st.retry++;
+      const wait = Math.min(6000, 600 * Math.pow(1.7, st.retry - 1));
+      setLocalState('正在重连…');
+      if (st.term && st.retry === 1) st.term.write('\r\n\x1b[2m[连接中断，正在自动重连…]\x1b[0m\r\n');
+      st.timer = setTimeout(()=>{
+        st.timer = 0;
+        connectLocalShell();
+      }, wait);
+      return;
+    }
+    setLocalState('已断开');
+    if (st.term) st.term.write('\r\n\x1b[2m[连接已断开，点击「重连」重新连接]\x1b[0m\r\n');
+  };
+}
+function initLocalTab(){
+  const st = localState;
+  if (!st.opened){
+    const host = $('localTerm');
+    if (!host || typeof Terminal === 'undefined'){ setLocalState('终端组件不可用'); return; }
+    const term = new Terminal({
+      cursorBlink: true, fontSize: 13,
+      fontFamily: '"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace',
+      theme: adbShellTheme(),
+      scrollback: 3000
+    });
+    const fit = (typeof FitAddon !== 'undefined') ? new FitAddon.FitAddon() : null;
+    if (fit) term.loadAddon(fit);
+    term.open(host);
+    term.onData((d)=>{ if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.stringify({ t:'in', d })); });
+    try { term.onSelectionChange(()=>{ if (S.tab === 'local') syncLocalCopyFab(); }); } catch(e){}
+    try {
+      term.attachCustomKeyEventHandler((ev)=>{
+        if (ev.type === 'keydown' && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'C' || ev.key === 'c')){
+          if (term.hasSelection && term.hasSelection()){ localCopySelection(); return false; }
+        }
+        return true;
+      });
+    } catch(e){}
+    st.term = term; st.fit = fit; st.opened = true;
+    bindAdbTermPointer('local', term, host);
+    try {
+      if (window.ResizeObserver){
+        st.ro = new ResizeObserver(()=>{ if (S.tab === 'local') sendLocalResize(); });
+        st.ro.observe(host);
+      }
+    } catch(e){}
+    requestAnimationFrame(()=>{
+      try { if (st.fit) st.fit.fit(); } catch(e){}
+      connectLocalShell();
+      try { if (st.term) st.term.focus(); } catch(e){}
+      syncLocalCopyFab();
+    });
+    return;
+  }
+  requestAnimationFrame(()=>{
+    try { if (st.fit) st.fit.fit(); } catch(e){}
+    sendLocalResize();
+    try { if (st.term) st.term.focus(); } catch(e){}
+    syncLocalCopyFab();
+    scheduleAdbTermFit();
+  });
+}
+function enterLocalTab(){ initLocalTab(); }
+function syncLocalScrollbar(){
+  if (S.parentSuspended) return;
+  const host = $('localTerm');
+  if (!host) return;
+  const st = localState;
+  const can = !!(st.term && st.term.buffer && st.term.buffer.active && st.term.buffer.active.length > st.term.rows);
+  const capTop = $('localCapTop');
+  const capEnd = $('localCapEnd');
+  if (capTop) capTop.hidden = !can;
+  if (capEnd) capEnd.hidden = !can;
+  const vp = host.querySelector('.xterm-viewport');
+  if (!vp) return;
+  const on = vp.scrollHeight > vp.clientHeight + 1;
+  if (vp.classList.contains('has-sb') !== on) vp.classList.toggle('has-sb', on);
+}
+if ($('localCapTop')) $('localCapTop').addEventListener('pointerdown', (e)=>{
+  e.preventDefault(); e.stopPropagation();
+  try { localState.term && localState.term.scrollToTop(); } catch(err){}
+});
+if ($('localCapEnd')) $('localCapEnd').addEventListener('pointerdown', (e)=>{
+  e.preventDefault(); e.stopPropagation();
+  try { localState.term && localState.term.scrollToBottom(); } catch(err){}
+});
+setInterval(syncLocalScrollbar, 300);
+if ($('localReconnect')) $('localReconnect').addEventListener('click', ()=>{
+  try {
+    localState.manual = true;
+    localState.retry = 0;
+    if (localState.timer){ clearTimeout(localState.timer); localState.timer = 0; }
+    if (localState.ws){ const w = localState.ws; localState.ws = null; w.onclose = null; w.close(); }
+  } catch(e){}
+  connectLocalShell();
+});
+if ($('localClear')) $('localClear').addEventListener('click', ()=>{
+  const t = localState.term;
+  if (!t) return;
+  try { t.clear(); } catch(e){}
+});
+if ($('localCopy')) $('localCopy').addEventListener('click', async ()=>{
+  const t = localState.term;
+  if (!t) return;
+  let text = '';
+  try { text = t.getSelection() || ''; } catch(e){}
+  if (!text){
+    try {
+      const buf = t.buffer.active;
+      const lines = [];
+      for (let i = 0; i < buf.length; i++){
+        const ln = buf.getLine(i);
+        if (ln) lines.push(ln.translateToString(true));
+      }
+      text = lines.join('\n').replace(/\n+$/, '');
+    } catch(e){}
+  }
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); toast('已复制', 'ok'); } catch(e){ toast('复制失败', 'err'); }
+});
+
+const LOCAL_QUICK_CMDS = [
+  ['当前目录', 'Get-Location'],
+  ['查看目录', 'Get-ChildItem'],
+  ['网络配置', 'ipconfig'],
+  ['连通性测试', 'ping -n 4 www.baidu.com'],
+  ['当前用户', 'whoami'],
+  ['环境变量', 'Get-ChildItem Env:'],
+  ['进程列表', 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 20'],
+  ['监听端口', 'Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess'],
+  ['磁盘空间', 'Get-PSDrive -PSProvider FileSystem'],
+  ['清屏', 'Clear-Host'],
+];
+const LOCAL_HIST_KEY = 'onlylink.local.cmdhistory';
+const LOCAL_QC_KEY = 'onlylink.local.quickcmds';
+let lqcManage = false;
+let lqcEditIdx = -1;
+let lqcAdding = false;
+
+function localHistory(){
+  try { return (JSON.parse(localStorage.getItem(LOCAL_HIST_KEY) || '[]') || []).filter((x)=>typeof x === 'string'); } catch(e){ return []; }
+}
+function localHistPush(cmd){
+  const c = String(cmd || '').trim();
+  if (!c) return;
+  let h = localHistory().filter((x)=>x !== c);
+  h.unshift(c);
+  if (h.length > 60) h = h.slice(0, 60);
+  try { localStorage.setItem(LOCAL_HIST_KEY, JSON.stringify(h)); } catch(e){}
+}
+function localQuickCmdsRaw(){
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_QC_KEY) || 'null');
+    if (Array.isArray(raw)) return raw.filter((x)=>x && typeof x.cmd === 'string').map((x)=>({ name:String(x.name || ''), cmd:String(x.cmd) }));
+  } catch(e){}
+  return LOCAL_QUICK_CMDS.map(([name, cmd])=>({ name, cmd }));
+}
+function localQuickCmdsSave(list){
+  try { localStorage.setItem(LOCAL_QC_KEY, JSON.stringify(list)); } catch(e){}
+}
+function localSend(cmd){
+  const st = localState;
+  if (!st.ws || st.ws.readyState !== 1){ toast('本地终端未连接', 'err'); return false; }
+  st.ws.send(JSON.stringify({ t:'in', d: String(cmd) + '\r' }));
+  return true;
+}
+function readAdbClipboardText(){
+  return new Promise((resolve)=>{
+    let done = false;
+    const finish = (v)=>{ if (done) return; done = true; resolve(String(v || '')); };
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', '/readclipboard?ts=' + Date.now(), true);
+      xhr.timeout = 1500;
+      xhr.onload = ()=>{
+        try {
+          const j = JSON.parse(xhr.responseText || '{}');
+          finish(j && j.ok ? j.text : '');
+        } catch(e){ finish(''); }
+      };
+      xhr.onerror = ()=>finish('');
+      xhr.ontimeout = ()=>finish('');
+      xhr.send(null);
+    } catch(e){ finish(''); }
+  });
+}
+function adbPasteIntoTerm(kind, text){
+  const st = kind === 'shell' ? shellState : localState;
+  const term = st.term;
+  const raw = String(text == null ? '' : text);
+  if (!raw) return false;
+  if (!term) return false;
+  if (!st.ws || st.ws.readyState !== 1){
+    toast(kind === 'shell' ? 'Shell 未连接' : '本地终端未连接', 'err');
+    return false;
+  }
+  const normalized = raw.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+  try { term.clearSelection(); } catch(e){}
+  try { const gs = window.getSelection(); if (gs && gs.rangeCount) gs.removeAllRanges(); } catch(e){}
+  try {
+    st.ws.send(JSON.stringify({ t:'in', d: normalized }));
+    try { term.clearSelection(); } catch(e){}
+    try { term.focus(); } catch(e){}
+    return true;
+  } catch(e){
+    toast('粘贴失败', 'err');
+    return false;
+  }
+}
+function bindAdbTerminalContext(kind, host){
+  if (!host) return;
+  host.addEventListener('contextmenu', (e)=>{
+    e.preventDefault();
+    e.stopPropagation();
+    closeCmdPop();
+    closeLocalCmdPop();
+    const st = kind === 'shell' ? shellState : localState;
+    try { if (st.term) st.term.focus(); } catch(err){}
+    readAdbClipboardText().then((txt)=>{
+      if (!txt){
+        try { if (navigator.clipboard && navigator.clipboard.readText){ navigator.clipboard.readText().then((t2)=>{ if (t2) adbPasteIntoTerm(kind, t2); else toast('剪贴板为空或不是文本', 'err'); }).catch(()=>toast('剪贴板为空或不是文本', 'err')); return; } } catch(err){}
+        toast('剪贴板为空或不是文本', 'err');
+        return;
+      }
+      adbPasteIntoTerm(kind, txt);
+    });
+  });
+}
+function localCopySelection(){
+  const t = localState.term;
+  if (!t) return;
+  let text = '';
+  try { text = t.getSelection() || ''; } catch(e){}
+  if (!text) return;
+  navigator.clipboard.writeText(text).then(()=>toast('已复制', 'ok')).catch(()=>toast('复制失败', 'err'));
+  try { t.clearSelection(); } catch(e){}
+  syncLocalCopyFab();
+}
+function syncLocalCopyFab(){
+  syncAdbTermCopyUi('local');
+}
+function closeLocalCmdPop(){
+  const pop = $('localCmdPop');
+  if (pop){ pop.hidden = true; pop.dataset.mode = ''; }
+  lqcManage = false;
+  lqcEditIdx = -1;
+  lqcAdding = false;
+}
+function lqcRowEditor(it, i, isAdd){
+  const idx = isAdd ? '新' : String(i + 1).padStart(2, '0');
+  return '<div class="adb-qc editing' + (isAdd ? ' adding' : '') + '" data-i="' + (isAdd ? -1 : i) + '">' +
+    '<span class="adb-qc-idx">' + idx + '</span>' +
+    '<input class="adb-qc-in" data-k="name" spellcheck="false" autocomplete="off" placeholder="名称（可选）" value="' + esc(it.name) + '" />' +
+    '<input class="adb-qc-in mono" data-k="cmd" spellcheck="false" autocomplete="off" placeholder="命令，例如：Get-ChildItem" value="' + esc(it.cmd) + '" />' +
+    '<span class="adb-qc-acts">' +
+      '<button class="adb-qc-btn ok" data-qcok="1" type="button" title="保存">✓</button>' +
+      '<button class="adb-qc-btn" data-qccancel="1" type="button" title="取消">✕</button>' +
+    '</span></div>';
+}
+function lqcRowItem(it, i){
+  const name = String(it.name || '').trim();
+  return '<div class="adb-qc' + (lqcManage ? ' managing' : '') + '" data-i="' + i + '" data-cmd="' + esc(it.cmd) + '">' +
+    '<span class="adb-qc-idx">' + String(i + 1).padStart(2, '0') + '</span>' +
+    '<span class="adb-qc-note">' + (name ? esc(name) : '<span class="empty">未命名</span>') + '</span>' +
+    '<span class="adb-qc-cmd">' + esc(it.cmd) + '</span>' +
+    '<span class="adb-qc-acts">' +
+      '<button class="adb-qc-btn" data-qcedit="1" type="button" title="编辑">✎</button>' +
+      '<button class="adb-qc-btn del" data-qcdel="1" type="button" title="删除">✕</button>' +
+    '</span></div>';
+}
+function renderLocalQuickList(pop){
+  const list = localQuickCmdsRaw();
+  let rows = list.map((it, i)=>lqcEditIdx === i ? lqcRowEditor(it, i, false) : lqcRowItem(it, i)).join('');
+  if (lqcAdding) rows = lqcRowEditor({ name:'', cmd:'' }, -1, true) + rows;
+  if (!list.length && !lqcAdding) rows = '<div class="adp-empty">还没有快捷命令，点右侧「＋ 添加」新建</div>';
+  pop.innerHTML =
+    '<div class="pop-head"><span>快捷命令</span><div class="pop-head-actions">' +
+      '<button class="adb-btn small' + (lqcManage ? ' on' : '') + '" id="localQcManage" type="button">' + (lqcManage ? '完成' : '管理') + '</button>' +
+      '<button class="adb-btn small" id="localQcAdd" type="button">＋ 添加</button>' +
+    '</div></div>' +
+    '<div class="adb-cmd-cols"><span>序号</span><span>名称</span><span>命令</span><span></span></div>' +
+    '<div class="adb-cmd-body">' + rows + '</div>';
+  const mg = $('localQcManage');
+  if (mg) mg.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    if (lqcEditIdx >= 0 || lqcAdding){ lqcEditIdx = -1; lqcAdding = false; }
+    lqcManage = !lqcManage;
+    renderLocalQuickList(pop);
+  });
+  const add = $('localQcAdd');
+  if (add) add.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    lqcAdding = true;
+    lqcEditIdx = -1;
+    renderLocalQuickList(pop);
+    const inp = pop.querySelector('.adb-qc.editing.adding [data-k="name"]');
+    if (inp) inp.focus();
+  });
+  pop.querySelectorAll('.adb-qc').forEach((row)=>{
+    const idx = Number(row.dataset.i);
+    const editing = row.classList.contains('editing');
+    if (editing){
+      const ok = row.querySelector('[data-qcok]');
+      const cancel = row.querySelector('[data-qccancel]');
+      const save = ()=>{
+        const val = (k)=>{ const n = row.querySelector('[data-k="' + k + '"]'); return n ? n.value : ''; };
+        const cmd = val('cmd').trim();
+        if (!cmd){ const n = row.querySelector('[data-k="cmd"]'); if (n) n.focus(); return; }
+        const name = val('name').trim();
+        const list2 = localQuickCmdsRaw();
+        if (idx >= 0 && idx < list2.length) list2[idx] = { name, cmd };
+        else list2.unshift({ name, cmd });
+        localQuickCmdsSave(list2);
+        lqcEditIdx = -1;
+        lqcAdding = false;
+        renderLocalQuickList(pop);
+      };
+      if (ok) ok.addEventListener('click', (e)=>{ e.stopPropagation(); save(); });
+      if (cancel) cancel.addEventListener('click', (e)=>{
+        e.stopPropagation();
+        lqcEditIdx = -1;
+        lqcAdding = false;
+        renderLocalQuickList(pop);
+      });
+      row.querySelectorAll('.adb-qc-in').forEach((inp)=>{
+        inp.addEventListener('keydown', (e)=>{
+          if (e.key === 'Enter'){ e.preventDefault(); e.stopPropagation(); save(); }
+          else if (e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); lqcEditIdx = -1; lqcAdding = false; renderLocalQuickList(pop); }
+        });
+      });
+      return;
+    }
+    const ed = row.querySelector('[data-qcedit]');
+    if (ed) ed.addEventListener('click', (e)=>{
+      e.stopPropagation();
+      lqcEditIdx = idx;
+      lqcAdding = false;
+      renderLocalQuickList(pop);
+      const inp = pop.querySelector('.adb-qc.editing [data-k="cmd"]');
+      if (inp) inp.focus();
+    });
+    const del = row.querySelector('[data-qcdel]');
+    if (del) del.addEventListener('click', (e)=>{
+      e.stopPropagation();
+      const list2 = localQuickCmdsRaw().filter((_, i2)=>i2 !== idx);
+      localQuickCmdsSave(list2);
+      lqcEditIdx = -1;
+      renderLocalQuickList(pop);
+    });
+    row.addEventListener('click', ()=>{
+      if (lqcManage || lqcEditIdx >= 0 || lqcAdding) return;
+      const c = row.dataset.cmd || '';
+      if (localSend(c)){ localHistPush(c); const inp = $('localCmdInput'); if (inp) inp.value = ''; }
+      closeLocalCmdPop();
+    });
+  });
+}
+function renderLocalHistList(pop){
+  const h = localHistory();
+  pop.innerHTML =
+    '<div class="pop-head"><span>历史命令</span><button class="adb-btn small" id="localHistClear" type="button">清空</button></div>' +
+    '<div class="adb-cmd-body">' +
+      (h.length ? h.map((c)=>'<div class="adb-cmd-row" data-fill="' + esc(c) + '"><span class="cm">' + esc(c) + '</span></div>').join('') : '<div class="adp-empty">暂无历史命令</div>') +
+    '</div>';
+  pop.querySelectorAll('[data-fill]').forEach((row)=>{
+    row.addEventListener('click', ()=>{
+      const inp = $('localCmdInput');
+      if (inp){ inp.value = row.dataset.fill; inp.focus(); }
+      closeLocalCmdPop();
+    });
+  });
+  const clr = $('localHistClear');
+  if (clr) clr.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    try { localStorage.removeItem(LOCAL_HIST_KEY); } catch(e2){}
+    renderLocalHistList(pop);
+  });
+}
+function renderLocalCmdPop(mode){
+  const pop = $('localCmdPop');
+  if (!pop) return;
+  if (!pop.hidden && pop.dataset.mode === mode && !lqcAdding && lqcEditIdx < 0){ closeLocalCmdPop(); return; }
+  closeCmdPop();
+  pop.dataset.mode = mode;
+  pop.hidden = false;
+  if (mode === 'quick') renderLocalQuickList(pop);
+  else renderLocalHistList(pop);
+}
+if ($('localCmdQuick')) $('localCmdQuick').addEventListener('click', (e)=>{ e.stopPropagation(); renderLocalCmdPop('quick'); });
+if ($('localCmdHist')) $('localCmdHist').addEventListener('click', (e)=>{ e.stopPropagation(); renderLocalCmdPop('hist'); });
+let localCmdHistPos = -1;
+let localCmdHistDraft = '';
+if ($('localCmdInput')){
+  const inp = $('localCmdInput');
+  inp.addEventListener('input', ()=>{ localCmdHistPos = -1; localCmdHistDraft = inp.value; });
+  inp.addEventListener('keydown', (e)=>{
+    const h = localHistory();
+    if (e.key === 'ArrowUp'){
+      if (!h.length) return;
+      e.preventDefault();
+      if (localCmdHistPos < 0) localCmdHistDraft = inp.value;
+      localCmdHistPos = Math.min(h.length - 1, localCmdHistPos + 1);
+      inp.value = h[localCmdHistPos];
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      return;
+    }
+    if (e.key === 'ArrowDown'){
+      if (localCmdHistPos < 0) return;
+      e.preventDefault();
+      localCmdHistPos--;
+      inp.value = localCmdHistPos < 0 ? localCmdHistDraft : (h[localCmdHistPos] || '');
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      return;
+    }
+    if (e.key === 'Escape'){ closeLocalCmdPop(); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = inp.value;
+    if (!v.trim()) return;
+    if (localSend(v)){ localHistPush(v); inp.value = ''; localCmdHistPos = -1; localCmdHistDraft = ''; closeLocalCmdPop(); }
+  });
+}
+if ($('localCopyFab')) $('localCopyFab').addEventListener('mousedown', (e)=>{ e.preventDefault(); });
+if ($('localCopyFab')) $('localCopyFab').addEventListener('click', (e)=>{ e.stopPropagation(); localCopySelection(); });
+document.addEventListener('mousedown', (e)=>{
+  const pop = $('localCmdPop');
+  if (!pop || pop.hidden) return;
+  if (pop.contains(e.target)) return;
+  if (e.target === $('localCmdQuick') || e.target === $('localCmdHist')) return;
+  closeLocalCmdPop();
 });
 
 $('scCancel').addEventListener('click', ()=>{ $('scrcpyMask').hidden = true; });
@@ -3452,6 +4222,10 @@ document.querySelectorAll('select.adb-select').forEach((sel)=>{
   sel.addEventListener('keydown', (e)=>{ if (e.key === 'Escape') hideCtxMenu(); });
 });
 
+bindAdbTerminalContext('shell', $('shellTerm'));
+bindAdbTerminalContext('local', $('localTerm'));
+window.addEventListener('resize', scheduleAdbTermFit);
+bindAdbSelectionUi();
 renderResOptions(-1);
 renderQualityOptions();
 loadCover();

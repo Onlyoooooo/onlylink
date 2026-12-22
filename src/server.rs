@@ -65,6 +65,7 @@ pub async fn serve(port: u16, window: Arc<WindowCtl>, ready: tokio::sync::onesho
         .route("/testconn", get(testconn))
         .route("/testproxy", get(testproxy))
         .route("/probe", get(probe))
+        .route("/probe/batch", post(probe_batch))
         .route("/uiapi/config", get(uiapi_get).post(uiapi_post))
         .route("/adb/devices", get(adb_devices))
         .route("/adb/api", post(adb_api))
@@ -73,6 +74,7 @@ pub async fn serve(port: u16, window: Arc<WindowCtl>, ready: tokio::sync::onesho
         .route("/adb/upload", post(adb_upload))
         .route("/adb/icon", get(adb_icon))
         .route("/adb/shell/ws", any(adb_shell_ws))
+        .route("/local/shell/ws", any(local_shell_ws))
         .route("/adb/open", get(adb_open))
         .route("/adb/open-shell", get(adb_open_shell))
         .route("/adb/ui/poll", get(adb_ui_poll))
@@ -686,6 +688,67 @@ async fn probe(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     }
 }
 
+async fn probe_batch(Json(payload): Json<Value>) -> Json<Value> {
+    let items = payload
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let sem = Arc::new(tokio::sync::Semaphore::new(32));
+    let mut tasks = Vec::with_capacity(items.len());
+    for item in items {
+        let host = item
+            .get("host")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let port = match item.get("port") {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(0).min(65535) as u16,
+            Some(Value::String(s)) => s.trim().parse::<u16>().unwrap_or(0),
+            _ => 0,
+        };
+        if host.is_empty() || port == 0 {
+            tasks.push(tokio::spawn(async { false }));
+            continue;
+        }
+        let str_val = |k: &str| {
+            item.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let proxy_port = match item.get("proxyport") {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(0).min(65535) as u16,
+            Some(Value::String(s)) => s.trim().parse::<u16>().unwrap_or(0),
+            _ => 0,
+        };
+        let cfg = ConnectCfg {
+            host,
+            port,
+            proxytype: str_val("proxytype"),
+            proxyhost: str_val("proxyhost"),
+            proxyport: proxy_port,
+            proxyuser: str_val("proxyuser"),
+            proxypass: str_val("proxypass"),
+            ..Default::default()
+        };
+        let sem2 = sem.clone();
+        tasks.push(tokio::spawn(async move {
+            let _permit = sem2.acquire_owned().await;
+            tokio::task::spawn_blocking(move || crate::ssh::probe_for_test(&cfg).is_ok())
+                .await
+                .unwrap_or(false)
+        }));
+    }
+    let mut results = Vec::with_capacity(tasks.len());
+    for (i, task) in tasks.into_iter().enumerate() {
+        let ok = task.await.unwrap_or(false);
+        results.push(json!({"i": i, "ok": if ok {1} else {0}}));
+    }
+    Json(json!({"results": results}))
+}
+
 async fn uiapi_get(State(st): State<AppState>) -> Json<Value> {
     let api_ref = st.api();
     let api = api_ref.lock().unwrap();
@@ -893,6 +956,12 @@ async fn adb_icon(Query(q): Query<HashMap<String, String>>) -> Response {
 async fn adb_shell_ws(ws: WebSocketUpgrade, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
     let serial = q.get("serial").cloned().unwrap_or_default();
     ws.on_upgrade(move |socket| crate::adb::shell_ws(socket, serial))
+}
+
+async fn local_shell_ws(ws: WebSocketUpgrade, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    let cols = q.get("cols").and_then(|s| s.parse::<i16>().ok()).unwrap_or(120);
+    let rows = q.get("rows").and_then(|s| s.parse::<i16>().ok()).unwrap_or(30);
+    ws.on_upgrade(move |socket| crate::localterm::local_shell_ws(socket, cols, rows))
 }
 
 async fn adb_open(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {

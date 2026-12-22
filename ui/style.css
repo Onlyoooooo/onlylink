@@ -1334,6 +1334,20 @@ body.term-sel-dragging .xterm{pointer-events:none}
 .session-home-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:2px 4px}
 .session-head-actions{display:flex;align-items:center;gap:7px;flex:0 0 auto}
 .session-home-title{font-size:var(--font-title);font-weight:600;color:var(--text);letter-spacing:.3px}
+.session-eye-btn{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:22px;height:22px;padding:0;border-radius:6px;
+  border:1px solid transparent;background:transparent;color:var(--text-faint);
+  cursor:pointer;transition:color .15s,border-color .15s,background .15s;
+}
+.session-eye-btn:hover{color:var(--text);border-color:var(--border-soft);background:var(--panel-3)}
+.session-eye-btn svg{width:14px;height:14px;display:block}
+.session-eye-btn .eye-closed{display:none}
+.session-eye-btn.is-offline-hidden{color:var(--text-dim)}
+.session-eye-btn.is-offline-hidden .eye-open{display:none}
+.session-eye-btn.is-offline-hidden .eye-closed{display:block}
+.session-col-eye{flex:0 0 auto}
+.session-col-line{flex:1 1 auto;height:1px;background:var(--border-soft)}
 .session-home-title .en{font-size:var(--font-note);font-weight:400;margin-left:5px;color:var(--text-faint)}
 .session-home-sub{font-size:var(--font-body);color:var(--text-faint);margin-top:4px;line-height:1.5}
 .add-session-btn{
@@ -1358,9 +1372,6 @@ body.term-sel-dragging .xterm{pointer-events:none}
 .session-col-head{
   display:flex;align-items:center;gap:7px;padding:0 3px 3px;
   color:var(--text-dim);font-size:var(--font-body);letter-spacing:.4px;
-}
-.session-col-head::after{
-  content:"";flex:1 1 auto;height:1px;background:var(--border-soft);
 }
 .session-col-title{font-weight:600;color:var(--text);font-size:var(--font-body)}
 .session-col-title .en{font-size:var(--font-note);font-weight:400;color:var(--text-faint);letter-spacing:1px;margin-left:4px}
@@ -1393,6 +1404,7 @@ body.term-sel-dragging .xterm{pointer-events:none}
 .session-card-headline{display:flex;align-items:center;gap:7px;min-width:0}
 .session-card-meta{display:flex;align-items:center;gap:10px;min-width:0}
 .session-card.dragging{opacity:.38;cursor:grabbing;transform:scale(.985)}
+.session-card.offline-hidden{display:none !important}
 .session-ping{
   flex:0 0 7px;width:7px;height:7px;border-radius:50%;position:static;
   background:var(--text-faint);opacity:.35;pointer-events:none;
@@ -2693,8 +2705,8 @@ body.resizing-cols .panel-tree *,body.resizing-cols .side-col *,body.resizing-co
   background:var(--panel-3);border:1px solid var(--border-soft);border-radius:6px;padding:4px 8px}
 .api-btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .api-list{display:flex;flex-direction:column;gap:7px;width:100%}
-.api-perm-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;width:100%}
-.api-perm-groups{display:grid;grid-template-columns:1fr 1fr;gap:0;width:100%}
+.api-perm-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(8,minmax(0,auto));grid-auto-flow:column;gap:8px 16px;width:100%}
+.api-perm-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;width:100%}
 .api-perm-group{display:flex;flex-direction:column;gap:9px;min-width:0}
 .api-perm-group + .api-perm-group{border-left:1px solid var(--border-soft);padding-left:14px}
 .api-perm-group-head{display:flex;align-items:center;gap:7px;min-width:0}
@@ -2706,9 +2718,11 @@ body.resizing-cols .panel-tree *,body.resizing-cols .side-col *,body.resizing-co
 }
 .api-perm-badge.ssh{color:var(--accent-2);background:var(--accent-soft);border-color:var(--accent-line)}
 .api-perm-badge.serial{color:var(--cyan);background:rgba(86,212,221,.08);border-color:rgba(86,212,221,.24)}
+.api-perm-badge.adb{color:var(--green);background:rgba(54,209,124,.08);border-color:rgba(54,209,124,.24)}
 .api-perm-group .api-perm-grid{gap:8px 12px}
-@media (max-width:720px){
+@media (max-width:960px){
   .api-perm-groups{grid-template-columns:1fr}
+  .api-perm-grid{grid-auto-flow:row;grid-template-rows:none}
   .api-perm-group + .api-perm-group{border-left:0;padding-left:0;border-top:1px solid var(--border-soft);padding-top:12px}
 }
 .api-item{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}

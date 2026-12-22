@@ -10,6 +10,18 @@ pub type Api = Arc<Mutex<ApiState>>;
 const SNAP_MAX: usize = 256 * 1024;
 const ACT_MAX: usize = 32;
 const ACT_TTL: u128 = 120_000;
+const ADB_OP_KEYS: &[&str] = &[
+    "adbShell",
+    "adbApp",
+    "adbFile",
+    "adbProcess",
+    "adbInput",
+    "adbScreenshot",
+    "adbReboot",
+    "adbBackup",
+    "adbScreen",
+    "adbRecord",
+];
 
 #[derive(Clone)]
 pub struct Act {
@@ -68,7 +80,7 @@ fn rand_hex(n: usize) -> String {
 fn defaults(port: u16) -> Value {
     json!({
         "enabled": false,
-        "rev": 2,
+        "rev": 4,
         "view": true,
         "control": false,
         "reconnect": false,
@@ -85,6 +97,22 @@ fn defaults(port: u16) -> Value {
         "serialCreate": false,
         "serialOpen": false,
         "serialDelete": false,
+        "adbView": true,
+        "adbControl": false,
+        "adbReconnect": false,
+        "adbShell": false,
+        "adbApp": false,
+        "adbFile": false,
+        "adbProcess": false,
+        "adbInput": false,
+        "adbScreenshot": false,
+        "adbReboot": false,
+        "adbBackup": false,
+        "adbScreen": false,
+        "adbRecord": false,
+        "adbCreate": false,
+        "adbOpen": false,
+        "adbDelete": false,
         "port": port,
         "token": ""
     })
@@ -104,6 +132,7 @@ impl ApiState {
         let mut cfg = defaults(port);
         let path = cfg_path();
         let mut legacy_cfg = true;
+        let mut has_adb_view = false;
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(old) = serde_json::from_str::<Value>(&text) {
                 if let Some(obj) = old.as_object() {
@@ -114,19 +143,30 @@ impl ApiState {
                         if k == "port" {
                             continue;
                         }
+                        if k == "adbView" {
+                            has_adb_view = true;
+                        }
                         cfg[k] = v.clone();
                     }
                 }
+            }
+        }
+        if !bv(&cfg, "adbView", true) {
+            for k in ADB_OP_KEYS {
+                cfg[*k] = json!(false);
             }
         }
         
         if legacy_cfg {
             cfg["enabled"] = json!(false);
         }
-        cfg["rev"] = json!(2);
+        cfg["rev"] = json!(4);
         
         if !cfg.get("serialView").is_some() || cfg["serialView"].is_null() {
             cfg["serialView"] = json!(bv(&cfg, "view", true));
+        }
+        if !has_adb_view || !cfg.get("adbView").is_some() || cfg["adbView"].is_null() {
+            cfg["adbView"] = json!(bv(&cfg, "view", true));
         }
         let tok = cfg
             .get("token")
@@ -176,6 +216,22 @@ impl ApiState {
             "serialCreate": bv(&self.cfg, "serialCreate", false),
             "serialOpen": bv(&self.cfg, "serialOpen", false),
             "serialDelete": bv(&self.cfg, "serialDelete", false),
+            "adbView": bv(&self.cfg, "adbView", true),
+            "adbControl": bv(&self.cfg, "adbControl", false),
+            "adbReconnect": bv(&self.cfg, "adbReconnect", false),
+            "adbShell": bv(&self.cfg, "adbShell", false),
+            "adbApp": bv(&self.cfg, "adbApp", false),
+            "adbFile": bv(&self.cfg, "adbFile", false),
+            "adbProcess": bv(&self.cfg, "adbProcess", false),
+            "adbInput": bv(&self.cfg, "adbInput", false),
+            "adbScreenshot": bv(&self.cfg, "adbScreenshot", false),
+            "adbReboot": bv(&self.cfg, "adbReboot", false),
+            "adbBackup": bv(&self.cfg, "adbBackup", false),
+            "adbScreen": bv(&self.cfg, "adbScreen", false),
+            "adbRecord": bv(&self.cfg, "adbRecord", false),
+            "adbCreate": bv(&self.cfg, "adbCreate", false),
+            "adbOpen": bv(&self.cfg, "adbOpen", false),
+            "adbDelete": bv(&self.cfg, "adbDelete", false),
             "port": self.port,
             "base": format!("http://127.0.0.1:{}/api", self.port),
             "mcp": format!("http://127.0.0.1:{}/mcp", self.port),
@@ -207,6 +263,22 @@ impl ApiState {
             "serialCreate",
             "serialOpen",
             "serialDelete",
+            "adbView",
+            "adbControl",
+            "adbReconnect",
+            "adbShell",
+            "adbApp",
+            "adbFile",
+            "adbProcess",
+            "adbInput",
+            "adbScreenshot",
+            "adbReboot",
+            "adbBackup",
+            "adbScreen",
+            "adbRecord",
+            "adbCreate",
+            "adbOpen",
+            "adbDelete",
         ];
         for k in keys {
             if body.get(k).is_some() {
@@ -229,6 +301,20 @@ impl ApiState {
                 "serialOpen",
                 "serialDelete",
             ] {
+                self.cfg[k] = json!(false);
+            }
+        }
+        if !bv(&self.cfg, "adbView", true) {
+            for k in [
+                "adbControl",
+                "adbReconnect",
+                "adbCreate",
+                "adbOpen",
+                "adbDelete",
+            ]
+            .into_iter()
+            .chain(ADB_OP_KEYS.iter().copied())
+            {
                 self.cfg[k] = json!(false);
             }
         }
@@ -260,12 +346,28 @@ impl ApiState {
             "serialCreate",
             "serialOpen",
             "serialDelete",
+            "adbView",
+            "adbControl",
+            "adbReconnect",
+            "adbShell",
+            "adbApp",
+            "adbFile",
+            "adbProcess",
+            "adbInput",
+            "adbScreenshot",
+            "adbReboot",
+            "adbBackup",
+            "adbScreen",
+            "adbRecord",
+            "adbCreate",
+            "adbOpen",
+            "adbDelete",
         ] {
             out.insert(k.to_string(), json!(bv(&self.cfg, k, false)));
         }
         out.insert("port".into(), json!(self.port));
         out.insert("token".into(), json!(self.token()));
-        out.insert("rev".into(), json!(self.cfg.get("rev").and_then(|x| x.as_i64()).unwrap_or(2)));
+        out.insert("rev".into(), json!(self.cfg.get("rev").and_then(|x| x.as_i64()).unwrap_or(4)));
         if let Ok(text) = serde_json::to_string_pretty(&Value::Object(out)) {
             let _ = std::fs::write(&path, text);
         }
@@ -273,69 +375,67 @@ impl ApiState {
 
     pub fn write_endpoint(&self) {
         let token = self.token();
-        let mut ssh: Vec<Value> = Vec::new();
-        let mut ser: Vec<Value> = Vec::new();
-        let groups: Vec<(&str, Vec<&str>)> = vec![
+        let groups: Vec<(&str, Vec<(&str, &str)>, &str)> = vec![
             (
                 "ssh",
                 vec![
-                    "view",
-                    "control",
-                    "command",
-                    "reconnect",
-                    "resetPassword",
-                    "create",
-                    "open",
-                    "delete",
+                    ("view", "view"),
+                    ("control", "control"),
+                    ("command", "command"),
+                    ("reconnect", "reconnect"),
+                    ("resetPassword", "resetPassword"),
+                    ("create", "create"),
+                    ("open", "open"),
+                    ("delete", "delete"),
                 ],
+                "view",
             ),
             (
                 "serial",
                 vec![
-                    "view",
-                    "control",
-                    "command",
-                    "reconnect",
-                    "create",
-                    "open",
-                    "delete",
+                    ("view", "serialView"),
+                    ("control", "serialControl"),
+                    ("command", "serialCommand"),
+                    ("reconnect", "serialReconnect"),
+                    ("create", "serialCreate"),
+                    ("open", "serialOpen"),
+                    ("delete", "serialDelete"),
                 ],
+                "serialView",
+            ),
+            (
+                "adb",
+                vec![
+                    ("view", "adbView"),
+                    ("control", "adbControl"),
+                    ("reconnect", "adbReconnect"),
+                    ("shell", "adbShell"),
+                    ("app", "adbApp"),
+                    ("file", "adbFile"),
+                    ("process", "adbProcess"),
+                    ("input", "adbInput"),
+                    ("screenshot", "adbScreenshot"),
+                    ("reboot", "adbReboot"),
+                    ("backup", "adbBackup"),
+                    ("screen", "adbScreen"),
+                    ("record", "adbRecord"),
+                    ("create", "adbCreate"),
+                    ("open", "adbOpen"),
+                    ("delete", "adbDelete"),
+                ],
+                "adbView",
             ),
         ];
-        for (k, list) in groups {
+        let mut perms_out = Map::new();
+        for (group, list, view_key) in groups {
             let mut perms = Vec::new();
-            for p in list {
-                let (key, on) = match (k, p) {
-                    ("ssh", "view") => ("view", bv(&self.cfg, "view", true)),
-                    ("ssh", "control") => ("control", bv(&self.cfg, "control", false)),
-                    ("ssh", "command") => ("command", bv(&self.cfg, "command", false)),
-                    ("ssh", "reconnect") => ("reconnect", bv(&self.cfg, "reconnect", false)),
-                    ("ssh", "resetPassword") => {
-                        ("resetPassword", bv(&self.cfg, "resetPassword", false))
-                    }
-                    ("ssh", "create") => ("create", bv(&self.cfg, "create", false)),
-                    ("ssh", "open") => ("open", bv(&self.cfg, "open", false)),
-                    ("ssh", "delete") => ("delete", bv(&self.cfg, "delete", false)),
-                    ("serial", "view") => ("view", bv(&self.cfg, "serialView", true)),
-                    ("serial", "control") => ("control", bv(&self.cfg, "serialControl", false)),
-                    ("serial", "command") => ("command", bv(&self.cfg, "serialCommand", false)),
-                    ("serial", "reconnect") => {
-                        ("reconnect", bv(&self.cfg, "serialReconnect", false))
-                    }
-                    ("serial", "create") => ("create", bv(&self.cfg, "serialCreate", false)),
-                    ("serial", "open") => ("open", bv(&self.cfg, "serialOpen", false)),
-                    ("serial", "delete") => ("delete", bv(&self.cfg, "serialDelete", false)),
-                    _ => ("", false),
-                };
-                if on {
-                    perms.push(json!(key));
+            for (label, key) in list {
+                let def = key == view_key;
+                if bv(&self.cfg, key, def) {
+                    perms.push(json!(label));
                 }
             }
-            if k == "ssh" {
-                ssh = perms;
-            } else {
-                ser = perms;
-            }
+            perms_out.insert(group.to_string(), Value::Array(perms));
         }
         let body = json!({
             "name": "ONLYLINK",
@@ -346,7 +446,7 @@ impl ApiState {
             "pid": std::process::id(),
             "enabled": bv(&self.cfg, "enabled", true),
             "token": token,
-            "permissions": { "ssh": ssh, "serial": ser },
+            "permissions": Value::Object(perms_out),
             "mcpHeaders": { "X-Api-Token": token },
             "hint": format!("MCP 客户端添加 http(s)://127.0.0.1:{}/mcp，请求头带 X-Api-Token；也可直接 GET /api/state?token=...", self.port)
         });
@@ -438,23 +538,83 @@ impl ApiState {
         json!({"actions": list, "recent": recent})
     }
 
-    fn perm_of(&self, action: &str, serial: bool) -> &'static str {
-        match (action, serial) {
-            ("send", true) => "serialCommand",
-            ("send", false) => "command",
-            ("disconnect", true) => "serialControl",
-            ("disconnect", false) => "control",
-            ("reconnect", true) => "serialReconnect",
-            ("reconnect", false) => "reconnect",
-            ("setpass", _) => "resetPassword",
-            ("clearlog", _) => "serialClearLog",
-            ("create", true) => "serialCreate",
-            ("create", false) => "create",
-            ("open", true) => "serialOpen",
-            ("open", false) => "open",
-            ("delete", true) => "serialDelete",
-            ("delete", false) => "delete",
+    fn perm_of(&self, action: &str, kind: &str) -> &'static str {
+        let key = |ssh: &'static str, serial: &'static str, adb: &'static str| match kind {
+            "serial" => serial,
+            "adb" => adb,
+            _ => ssh,
+        };
+        match action {
+            "send" => key("command", "serialCommand", "adbShell"),
+            "disconnect" => key("control", "serialControl", "adbControl"),
+            "reconnect" => key("reconnect", "serialReconnect", "adbReconnect"),
+            "setpass" => "resetPassword",
+            "clearlog" => "serialClearLog",
+            "create" => key("create", "serialCreate", "adbCreate"),
+            "open" => key("open", "serialOpen", "adbOpen"),
+            "delete" => key("delete", "serialDelete", "adbDelete"),
             _ => "",
+        }
+    }
+
+    fn kind_allowed(&self, kind: &str, action: &str) -> bool {
+        let view_ok = match kind {
+            "serial" => bv(&self.cfg, "serialView", true),
+            "adb" => bv(&self.cfg, "adbView", true),
+            _ => bv(&self.cfg, "view", true),
+        };
+        match action {
+            "setpass" => kind == "ssh" && bv(&self.cfg, "resetPassword", false),
+            "clearlog" => kind == "serial" && bv(&self.cfg, "serialClearLog", false),
+            "send" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialCommand", false),
+                        "adb" => bv(&self.cfg, "adbShell", false),
+                        _ => bv(&self.cfg, "command", false),
+                    }
+            }
+            "disconnect" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialControl", false),
+                        "adb" => bv(&self.cfg, "adbControl", false),
+                        _ => bv(&self.cfg, "control", false),
+                    }
+            }
+            "reconnect" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialReconnect", false),
+                        "adb" => bv(&self.cfg, "adbReconnect", false),
+                        _ => bv(&self.cfg, "reconnect", false),
+                    }
+            }
+            "create" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialCreate", false),
+                        "adb" => bv(&self.cfg, "adbCreate", false),
+                        _ => bv(&self.cfg, "create", false),
+                    }
+            }
+            "open" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialOpen", false),
+                        "adb" => bv(&self.cfg, "adbOpen", false),
+                        _ => bv(&self.cfg, "open", false),
+                    }
+            }
+            "delete" => {
+                view_ok
+                    && match kind {
+                        "serial" => bv(&self.cfg, "serialDelete", false),
+                        "adb" => bv(&self.cfg, "adbDelete", false),
+                        _ => bv(&self.cfg, "delete", false),
+                    }
+            }
+            _ => false,
         }
     }
 
@@ -473,86 +633,39 @@ impl ApiState {
         port: i64,
         baud: i64,
     ) -> Result<i64, String> {
-        let kind = if !kind_hint.is_empty() {
-            kind_hint.to_string()
+        let hint = kind_hint.trim().to_ascii_lowercase();
+        let kind = if !hint.is_empty() {
+            match hint.as_str() {
+                "serial" | "com" => "serial".to_string(),
+                "adb" => "adb".to_string(),
+                _ => "ssh".to_string(),
+            }
         } else if action == "create" {
-            if com.is_empty() {
-                "ssh".into()
+            if !com.is_empty() {
+                "serial".to_string()
             } else {
-                "serial".into()
+                "ssh".to_string()
             }
         } else if matches!(action, "open" | "delete" | "clearlog") {
-            if card_key_is_serial(text) {
-                "serial".into()
-            } else {
-                "ssh".into()
-            }
+            card_key_kind(text).to_string()
         } else if matches!(action, "send" | "disconnect" | "reconnect") {
-            self.session_kind(session).unwrap_or_else(|| "ssh".into())
+            if session > 0 {
+                self.session_kind(session).unwrap_or_else(|| "ssh".into())
+            } else if text.starts_with("adb:") || !host.is_empty() {
+                "adb".to_string()
+            } else if card_key_is_serial(text) {
+                "serial".to_string()
+            } else {
+                "ssh".to_string()
+            }
         } else {
-            "ssh".into()
+            "ssh".to_string()
         };
-        let serial = kind == "serial";
-        let view_ok = if serial {
-            bv(&self.cfg, "serialView", true)
-        } else {
-            bv(&self.cfg, "view", true)
-        };
-        let allowed = match action {
-            "setpass" => bv(&self.cfg, "resetPassword", false),
-            "send" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialCommand", false)
-                    } else {
-                        bv(&self.cfg, "command", false)
-                    }
-            }
-            "disconnect" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialControl", false)
-                    } else {
-                        bv(&self.cfg, "control", false)
-                    }
-            }
-            "reconnect" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialReconnect", false)
-                    } else {
-                        bv(&self.cfg, "reconnect", false)
-                    }
-            }
-            "clearlog" => bv(&self.cfg, "serialClearLog", false),
-            "create" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialCreate", false)
-                    } else {
-                        bv(&self.cfg, "create", false)
-                    }
-            }
-            "open" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialOpen", false)
-                    } else {
-                        bv(&self.cfg, "open", false)
-                    }
-            }
-            "delete" => {
-                view_ok
-                    && if serial {
-                        bv(&self.cfg, "serialDelete", false)
-                    } else {
-                        bv(&self.cfg, "delete", false)
-                    }
-            }
-            _ => return Err("unsupported".into()),
-        };
-        if !allowed {
-            return Err(self.perm_of(action, serial).to_string());
+        if !matches!(action, "send" | "disconnect" | "reconnect" | "setpass" | "clearlog" | "create" | "open" | "delete") {
+            return Err("unsupported".into());
+        }
+        if !self.kind_allowed(&kind, action) {
+            return Err(self.perm_of(action, &kind).to_string());
         }
         let now = now_ms();
         let slot = (0..ACT_MAX).find(|i| {
@@ -605,22 +718,47 @@ pub fn card_key_is_serial(key: &str) -> bool {
     b[0] == b's' && b.len() > 1 && (b[1].is_ascii_digit() || b[1] == b'_')
 }
 
+pub fn card_key_kind(key: &str) -> &'static str {
+    if key.starts_with("adb:") {
+        "adb"
+    } else if card_key_is_serial(key) {
+        "serial"
+    } else {
+        "ssh"
+    }
+}
+
 pub fn perm_label(key: &str) -> &'static str {
     match key {
         "command" => "SSH 发送命令",
         "serialCommand" => "串口发送指令",
+        "adbShell" => "ADB Shell 命令",
+        "adbApp" => "ADB 应用管理",
+        "adbFile" => "ADB 文件管理",
+        "adbProcess" => "ADB 进程管理",
+        "adbInput" => "ADB 按键输入",
+        "adbScreenshot" => "ADB 截图",
+        "adbReboot" => "ADB 重启关机",
+        "adbBackup" => "ADB 分区备份",
+        "adbScreen" => "ADB 投屏控制",
+        "adbRecord" => "ADB 录屏",
         "control" => "SSH 断开连接",
         "serialControl" => "串口关闭",
+        "adbControl" => "ADB 断开连接",
         "reconnect" => "SSH 重新连接",
         "serialReconnect" => "串口重新连接",
+        "adbReconnect" => "ADB 连接设备",
         "serialClearLog" => "串口清空日志",
         "resetPassword" => "重置密码",
         "create" => "SSH 新建会话",
         "serialCreate" => "串口新建会话",
+        "adbCreate" => "ADB 新建会话",
         "open" => "SSH 打开会话",
         "serialOpen" => "串口打开会话",
+        "adbOpen" => "ADB 打开会话",
         "delete" => "SSH 删除会话",
         "serialDelete" => "串口删除会话",
+        "adbDelete" => "ADB 删除会话",
         _ => "查看信息",
     }
 }
@@ -713,6 +851,147 @@ fn get_int(v: &Value, k: &str) -> i64 {
     }
 }
 
+const ADB_ACTION_DOCS: &[(&str, &str)] = &[
+    ("devices", "列出 ADB 设备"),
+    ("connect", "连接 ADB 地址，参数 addr"),
+    ("disconnect", "断开 ADB 地址，参数 addr"),
+    ("find", "查找局域网 ADB 设备，参数 ports 可选"),
+    ("info", "读取设备信息，参数 serial"),
+    ("wm_size", "读取屏幕分辨率，参数 serial"),
+    ("apps", "列出应用，参数 serial，可选 meta=true 加载名称与版本（首次较慢），默认快速列表"),
+    ("foreground", "读取前台应用，参数 serial"),
+    ("appinfo", "读取应用详情，参数 serial、pkg"),
+    ("appperms", "读取应用权限，参数 serial、pkg"),
+    ("appcomps", "读取应用组件，参数 serial、pkg"),
+    ("appperm", "授予或撤销应用权限，参数 serial、pkg、perm、op=grant|revoke"),
+    ("app", "应用操作，参数 serial、pkg，op=install|uninstall|open|clear|freeze|unfreeze|force-stop|export，install 需 path，open 可带 activity，export 需 apk 与 dir"),
+    ("processes", "列出进程，参数 serial，可选 meta=true 加载应用名称（首次较慢），默认快速列表"),
+    ("kill", "结束进程，参数 serial、pid"),
+    ("procinfo", "读取进程详情，参数 serial、pid"),
+    ("input", "发送按键或输入，参数 serial、cmd"),
+    ("shell", "执行 ADB Shell 命令，参数 serial、cmd，可选 timeout、root"),
+    ("screenshot", "获取 PNG 截图，参数 serial，返回 base64"),
+    ("ls", "列出目录，参数 serial、path"),
+    ("file", "文件操作，参数 serial，op=mkdir|remove|rename|touch|chmod|push|pull，对应 path/from/to/mode/local/remote"),
+    ("shot_save", "截图保存到电脑，参数 serial、dir 可选"),
+    ("reboot", "重启设备，参数 serial、mode=normal|recovery|fastboot|bootloader|sideload|edl|poweroff|softpoweroff"),
+    ("partitions", "读取分区列表，参数 serial"),
+    ("backup_start", "开始分区备份，参数 serial、dev、name、total、dir 可选"),
+    ("backup_job", "查询备份任务，参数 id"),
+    ("backup_cancel", "取消备份任务，参数 id"),
+    ("jobs", "列出备份任务"),
+    ("scrcpy_start", "启动投屏，参数 serial，可选 maxSize、bitrate、stayAwake、turnScreenOff、audio、embed"),
+    ("scrcpy_stop", "停止投屏，参数 serial"),
+    ("scrcpy_status", "查询投屏状态"),
+    ("scrcpy_place", "调整内嵌投屏位置，参数 serial、x、y、w、h、vw、vh、visible"),
+    ("scrcpy_detach", "分离投屏窗口，参数 serial"),
+    ("scrcpy_attach", "重新内嵌投屏窗口，参数 serial"),
+    ("link_test", "链路测速，参数 serial"),
+    ("cursor", "读取主窗口鼠标位置"),
+    ("record_start", "开始录屏，参数 serial"),
+    ("record_stop", "停止录屏，参数 serial"),
+    ("record_status", "查询录屏状态，参数 serial"),
+    ("record_save", "保存录屏到电脑，参数 serial、remote、name、dir 可选"),
+    ("record_discard", "丢弃录屏，参数 serial、remote"),
+];
+
+fn adb_action_perm(action: &str) -> Option<&'static str> {
+    match action {
+        "devices" | "find" | "info" | "wm_size" | "apps" | "foreground" | "appinfo" | "appperms"
+        | "appcomps" | "processes" | "procinfo" | "ls" | "partitions" | "jobs" | "backup_job"
+        | "scrcpy_status" | "link_test" | "cursor" | "record_status" => Some("adbView"),
+        "connect" => Some("adbReconnect"),
+        "disconnect" => Some("adbControl"),
+        "appperm" | "app" => Some("adbApp"),
+        "file" => Some("adbFile"),
+        "kill" => Some("adbProcess"),
+        "input" => Some("adbInput"),
+        "shell" => Some("adbShell"),
+        "screenshot" | "shot_save" => Some("adbScreenshot"),
+        "reboot" => Some("adbReboot"),
+        "backup_start" | "backup_cancel" => Some("adbBackup"),
+        "scrcpy_start" | "scrcpy_stop" | "scrcpy_place" | "scrcpy_detach" | "scrcpy_attach" => {
+            Some("adbScreen")
+        }
+        "record_start" | "record_stop" | "record_save" | "record_discard" => Some("adbRecord"),
+        _ => None,
+    }
+}
+
+fn adb_action_needs_serial(action: &str) -> bool {
+    !matches!(
+        action,
+        "devices" | "connect" | "disconnect" | "find" | "jobs" | "cursor" | "scrcpy_status"
+            | "backup_job" | "backup_cancel"
+    )
+}
+
+fn adb_action_catalog() -> Value {
+    let list: Vec<Value> = ADB_ACTION_DOCS
+        .iter()
+        .map(|(a, d)| {
+            json!({
+                "action": a,
+                "description": d,
+                "need": adb_action_perm(a).unwrap_or(""),
+                "serial": adb_action_needs_serial(a)
+            })
+        })
+        .collect();
+    json!({"ok":true, "actions": list})
+}
+
+async fn adb_exec_value(api: &Api, input: &Value) -> (u16, Value) {
+    let action = get_str(input, "action").trim().to_ascii_lowercase();
+    if action.is_empty() {
+        return (400, json!({"ok":false, "error":"bad_request", "message":"缺少 action"}));
+    }
+    let Some(need) = adb_action_perm(&action) else {
+        return (400, json!({"ok":false, "error":"unsupported_action", "message":format!("不支持的 ADB 操作：{}", action)}));
+    };
+    let (view_ok, need_ok) = {
+        let st = api.lock().unwrap();
+        let v = bv(&st.cfg, "adbView", true);
+        let p = if need == "adbView" { true } else { bv(&st.cfg, need, false) };
+        (v, p)
+    };
+    if !view_ok || !need_ok {
+        let key = if !view_ok { "adbView" } else { need };
+        return (403, json!({"ok":false, "error":"permission_denied", "need":key}));
+    }
+    if adb_action_needs_serial(&action) && get_str(input, "serial").trim().is_empty() {
+        return (400, json!({"ok":false, "error":"bad_request", "message":"缺少 serial，可从 GET /api/adb 获取 devices[].serial"}));
+    }
+    if matches!(action.as_str(), "connect" | "disconnect") && get_str(input, "addr").trim().is_empty() {
+        return (400, json!({"ok":false, "error":"bad_request", "message":"缺少 addr"}));
+    }
+    let mut payload = input.clone();
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("action".into(), json!(action));
+        if matches!(action.as_str(), "apps" | "processes") && !o.contains_key("meta") {
+            o.insert("meta".into(), json!(false));
+        }
+        o.remove("token");
+        o.remove("params");
+    }
+    let r = tokio::task::spawn_blocking(move || crate::adb::dispatch(&payload))
+        .await
+        .unwrap_or_else(|e| json!({"ok":false, "error":e.to_string()}));
+    (200, r)
+}
+
+fn adb_exec_input(args: &Value) -> Value {
+    let mut p = args.clone();
+    if let Some(o) = p.as_object_mut() {
+        if let Some(Value::Object(extra)) = args.get("params").cloned() {
+            for (k, v) in extra {
+                o.entry(k).or_insert(v);
+            }
+        }
+    }
+    p
+}
+
 
 pub async fn handle(
     api: &Api,
@@ -756,8 +1035,8 @@ pub async fn handle(
             st.apply(&b);
             return ok_json(200, &json!({"ok":true,"config": st.cfg_json(true)}));
         }
-        let st = api.lock().unwrap();
         let full = token_ok(api, &token);
+        let st = api.lock().unwrap();
         return ok_json(200, &json!({"ok":true,"config": st.cfg_json(full)}));
     }
 
@@ -774,7 +1053,8 @@ pub async fn handle(
             let st = api.lock().unwrap();
             let view = bv(&st.cfg, "view", true);
             let sview = bv(&st.cfg, "serialView", true);
-            if !view && !sview {
+            let aview = bv(&st.cfg, "adbView", true);
+            if !view && !sview && !aview {
                 return (
                     403,
                     json!({"ok":false,"error":"permission_denied","need":"view"}).to_string(),
@@ -812,19 +1092,59 @@ pub async fn handle(
                 .unwrap_or(Value::Null);
             ok_json(200, &json!({"ok":true,"serial":ports}))
         }
+        "adb" => {
+            let st = api.lock().unwrap();
+            if !bv(&st.cfg, "adbView", true) {
+                return (
+                    403,
+                    json!({"ok":false,"error":"permission_denied","need":"adbView"}).to_string(),
+                );
+            }
+            if st.snap.is_none() {
+                return err_json(200, "no_snapshot", "界面尚未上报状态，请保持 ONLYLINK 窗口打开");
+            }
+            let info = st
+                .snap
+                .as_ref()
+                .and_then(|s| s.get("adb").cloned())
+                .unwrap_or_else(|| json!({"hosts": [], "devices": [], "discovered": []}));
+            ok_json(200, &json!({"ok":true,"adb":info}))
+        }
+        "adb/actions" => {
+            let st = api.lock().unwrap();
+            if !bv(&st.cfg, "adbView", true) {
+                return (
+                    403,
+                    json!({"ok":false,"error":"permission_denied","need":"adbView"}).to_string(),
+                );
+            }
+            ok_json(200, &adb_action_catalog())
+        }
+        "adb/exec" => {
+            if method != "POST" {
+                return err_json(405, "method_not_allowed", "请使用 POST");
+            }
+            let (status, v) = adb_exec_value(api, body).await;
+            ok_json(status, &v)
+        }
         "terminal" => {
             let no = query_get(query, "no").parse::<i64>().unwrap_or(0);
             let st = api.lock().unwrap();
-            let serial = st.session_kind(no).as_deref() == Some("serial");
-            let allowed = if serial {
-                bv(&st.cfg, "serialView", true)
-            } else {
-                bv(&st.cfg, "view", true)
+            let kind = st.session_kind(no).unwrap_or_else(|| "ssh".into());
+            let allowed = match kind.as_str() {
+                "serial" => bv(&st.cfg, "serialView", true),
+                "adb" => bv(&st.cfg, "adbView", true),
+                _ => bv(&st.cfg, "view", true),
             };
             if !allowed {
+                let need = match kind.as_str() {
+                    "serial" => "serialView",
+                    "adb" => "adbView",
+                    _ => "view",
+                };
                 return (
                     403,
-                    json!({"ok":false,"error":"permission_denied","need":"view"}).to_string(),
+                    json!({"ok":false,"error":"permission_denied","need":need}).to_string(),
                 );
             }
             match st.tail(no) {
@@ -843,6 +1163,10 @@ pub async fn handle(
                 if !card.is_empty() && text.is_empty() {
                     text = card;
                 }
+                let mut host = get_str(body, "host");
+                if host.is_empty() {
+                    host = get_str(body, "addr");
+                }
                 let res = {
                     let mut st = api.lock().unwrap();
                     st.queue(
@@ -851,7 +1175,7 @@ pub async fn handle(
                         &text,
                         &get_str(body, "password"),
                         &get_str(body, "kind"),
-                        &get_str(body, "host"),
+                        &host,
                         &get_str(body, "user"),
                         &get_str(body, "name"),
                         &get_str(body, "com"),
@@ -864,7 +1188,7 @@ pub async fn handle(
                     Err(e) if e == "unsupported" => err_json(
                         400,
                         "unsupported_action",
-                        "支持 send / disconnect / reconnect / setpass / create / open / delete",
+                        "支持 send / disconnect / reconnect / setpass / create / open / delete / clearlog",
                     ),
                     Err(e) if e == "busy" => err_json(429, "busy", "待执行动作过多"),
                     Err(need) => (
@@ -876,7 +1200,8 @@ pub async fn handle(
                 let st = api.lock().unwrap();
                 let view = bv(&st.cfg, "view", true);
                 let sview = bv(&st.cfg, "serialView", true);
-                if !view && !sview {
+                let aview = bv(&st.cfg, "adbView", true);
+                if !view && !sview && !aview {
                     return (
                         403,
                         json!({"ok":false,"error":"permission_denied","need":"view"}).to_string(),
@@ -947,14 +1272,17 @@ async fn wait_action(api: &Api, id: i64) -> Option<(bool, String)> {
 }
 
 const MCP_TOOLS: &str = r#"{"tools":[
-{"name":"onlylink_state","description":"读取 ONLYLINK 当前状态：模式、会话列表（含每会话最近终端片段）、串口端口、已保存的卡片。","inputSchema":{"type":"object","properties":{}}},
-{"name":"onlylink_terminal","description":"读取某个 SSH 或串口会话最近 80 行终端文本，需要对应类型的查看信息权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer","description":"会话编号，取自 onlylink_state 的 sessions[].no"}},"required":["no"]}},
-{"name":"onlylink_send","description":"向已连接的 SSH 或串口会话发送命令/指令（自动补回车或换行），需要对应类型的发送权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"},"text":{"type":"string"}},"required":["no","text"]}},
-{"name":"onlylink_disconnect","description":"断开 SSH 会话或关闭串口（保留标签），需要对应类型的断开/关闭权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"}},"required":["no"]}},
-{"name":"onlylink_reconnect","description":"重新连接已断开的 SSH 会话或重新打开串口，需要对应类型的「重新连接」权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"}},"required":["no"]}},
-{"name":"onlylink_create_card","description":"新建一个会话。kind=ssh 需 host，可选 port/user/name；kind=serial 需 com，可选 baud/name。需要对应类型的「新建会话」权限。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["ssh","serial"]},"host":{"type":"string"},"port":{"type":"integer"},"user":{"type":"string"},"com":{"type":"string","description":"串口号，如 COM3"},"baud":{"type":"integer"},"name":{"type":"string","description":"会话备注名"}},"required":["kind"]}},
-{"name":"onlylink_open_card","description":"打开会话并发起连接。card 取 onlylink_state 的 cards[].index（SSH）或 cards[].id（串口）。需要对应类型的「打开会话」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]}},"required":["card"]}},
-{"name":"onlylink_delete_card","description":"删除会话（只删本机记录，不动服务器），需要对应类型的「删除会话」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]}},"required":["card"]}},
+{"name":"onlylink_state","description":"读取 ONLYLINK 当前状态：模式、会话列表（含每会话最近终端片段）、串口端口、ADB 设备与已保存的卡片。","inputSchema":{"type":"object","properties":{}}},
+{"name":"onlylink_adb","description":"读取 ADB 已保存设备与当前在线设备列表，需要 ADB「查看信息」权限。","inputSchema":{"type":"object","properties":{}}},
+{"name":"onlylink_adb_exec","description":"执行完整 ADB 操作，参数与 ONLYLINK ADB 后端动作一致，需要 ADB「查看信息」，并按操作分别需要 ADB「Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏」或「连接设备 / 断开连接」权限。action 支持 devices/connect/disconnect/find/info/wm_size/apps/foreground/appinfo/appperms/appcomps/appperm/app/processes/kill/procinfo/input/shell/screenshot/ls/file/shot_save/reboot/partitions/backup_start/backup_job/backup_cancel/jobs/scrcpy_start/scrcpy_stop/scrcpy_status/scrcpy_place/scrcpy_detach/scrcpy_attach/link_test/cursor/record_start/record_stop/record_status/record_save/record_discard。常见参数：serial 设备序列号；app 配 op=install|uninstall|open|clear|freeze|unfreeze|force-stop|export 与 pkg；file 配 op=mkdir|remove|rename|touch|chmod|push|pull；shell 配 cmd。","inputSchema":{"type":"object","properties":{"action":{"type":"string","description":"ADB 动作名，如 shell、apps、app、ls、file、info、processes、kill、input、screenshot、reboot"},"serial":{"type":"string","description":"设备序列号，如 192.168.1.5:5555"},"addr":{"type":"string","description":"ADB 地址，用于 connect / disconnect"},"cmd":{"type":"string","description":"shell 或 input 命令"},"root":{"type":"boolean","description":"shell 是否使用 Root 执行"},"timeout":{"type":"integer","description":"shell 超时毫秒，1000-600000"},"op":{"type":"string","description":"app 或 file 的子操作"},"pkg":{"type":"string","description":"应用包名"},"perm":{"type":"string","description":"权限名"},"activity":{"type":"string","description":"应用 Activity"},"path":{"type":"string","description":"设备路径"},"local":{"type":"string","description":"电脑本地路径"},"remote":{"type":"string","description":"设备路径"},"from":{"type":"string","description":"原路径"},"to":{"type":"string","description":"目标路径"},"mode":{"type":"string","description":"chmod 模式或 reboot 模式"},"dir":{"type":"string","description":"保存目录"},"name":{"type":"string","description":"名称"},"pid":{"type":"integer","description":"进程 PID"},"id":{"type":"string","description":"备份任务 ID"},"meta":{"type":"boolean","description":"apps / processes 是否加载名称与版本，默认 false 快速返回"},"params":{"type":"object","description":"其他附加参数对象"}},"required":["action"]}},
+{"name":"onlylink_adb_shell","description":"在指定 ADB 设备上直接执行 Shell 命令并返回输出，可执行 pm disable-user 禁用应用、pm enable 启用应用、ls、cat 等，需要 ADB「查看信息」和「Shell 命令」权限。","inputSchema":{"type":"object","properties":{"serial":{"type":"string","description":"设备序列号"},"cmd":{"type":"string","description":"要执行的 Shell 命令"},"timeout":{"type":"integer","description":"超时毫秒，1000-600000"},"root":{"type":"boolean","description":"是否使用 Root 执行"}},"required":["serial","cmd"]}},
+{"name":"onlylink_terminal","description":"读取某个 SSH、串口或 ADB Shell 会话最近 80 行终端文本，需要对应类型的查看信息权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer","description":"会话编号，取自 onlylink_state 的 sessions[].no"}},"required":["no"]}},
+{"name":"onlylink_send","description":"向已连接的 SSH、串口或 ADB Shell 会话发送命令/指令（自动补回车或换行），需要对应类型的发送权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"},"text":{"type":"string"}},"required":["no","text"]}},
+{"name":"onlylink_disconnect","description":"断开 SSH / ADB Shell 会话、关闭串口（保留标签），或断开 ADB 设备（传 card 或 addr），需要对应类型的断开/关闭权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"},"card":{"type":["integer","string"],"description":"卡片标识，ADB 形如 adb:192.168.1.5:5555"},"addr":{"type":"string","description":"ADB 设备地址，如 192.168.1.5:5555"}}}},
+{"name":"onlylink_reconnect","description":"重新连接已断开的 SSH 会话、重新打开串口，或连接 / 重连 ADB 设备（传 no、card 或 addr），需要对应类型的「重新连接」权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"},"card":{"type":["integer","string"],"description":"卡片标识，ADB 形如 adb:192.168.1.5:5555"},"addr":{"type":"string","description":"ADB 设备地址，如 192.168.1.5:5555"}}}},
+{"name":"onlylink_create_card","description":"新建一个会话。kind=ssh 需 host，可选 port/user/name；kind=serial 需 com，可选 baud/name；kind=adb 需 addr，可选 name。需要对应类型的「新建会话」权限。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["ssh","serial","adb"]},"host":{"type":"string"},"addr":{"type":"string","description":"ADB 设备地址，如 192.168.1.5:5555"},"port":{"type":"integer"},"user":{"type":"string"},"com":{"type":"string","description":"串口号，如 COM3"},"baud":{"type":"integer"},"name":{"type":"string","description":"会话备注名"}},"required":["kind"]}},
+{"name":"onlylink_open_card","description":"打开会话并发起连接。card 取 onlylink_state 的 cards[].index（SSH）或 cards[].id（串口 / ADB）。需要对应类型的「打开会话」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]}},"required":["card"]}},
+{"name":"onlylink_delete_card","description":"删除会话或已保存的 ADB 设备（只删本机记录，不动服务器），需要对应类型的「删除会话」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]}},"required":["card"]}},
 {"name":"onlylink_clear_serial_log","description":"清空指定串口会话的日志文件与终端显示，需要「串口清空日志」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]}},"required":["card"]}},
 {"name":"onlylink_reset_password","description":"重置某个 SSH 会话保存的密码。只接受新密码，绝不返回旧密码；需要「重置密码」权限。","inputSchema":{"type":"object","properties":{"card":{"type":["integer","string"]},"password":{"type":"string","description":"新密码"}},"required":["card","password"]}}
 ]}"#;
@@ -971,12 +1299,51 @@ fn mcp_error(id: &Value, code: i64, msg: &str) -> String {
 async fn mcp_run(api: &Api, name: &str, args: &Value) -> (String, bool) {
     let no = get_int(args, "no");
     match name {
+        "onlylink_adb" => {
+            let st = api.lock().unwrap();
+            if !bv(&st.cfg, "adbView", true) {
+                return ("权限不足：需要开启「ADB 查看信息」".into(), true);
+            }
+            if st.snap.is_none() {
+                return ("界面尚未上报状态，请保持 ONLYLINK 窗口打开".into(), true);
+            }
+            let info = st
+                .snap
+                .as_ref()
+                .and_then(|s| s.get("adb").cloned())
+                .unwrap_or_else(|| json!({"hosts": [], "devices": [], "discovered": []}));
+            (info.to_string(), false)
+        }
+        "onlylink_adb_exec" => {
+            let p = adb_exec_input(args);
+            let (status, v) = adb_exec_value(api, &p).await;
+            let is_err = status != 200 || !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            (v.to_string(), is_err)
+        }
+        "onlylink_adb_shell" => {
+            let mut p = json!({"action":"shell", "serial":get_str(args, "serial")});
+            let cmd = {
+                let c = get_str(args, "cmd");
+                if c.is_empty() { get_str(args, "command") } else { c }
+            };
+            p["cmd"] = json!(cmd);
+            if let Some(t) = args.get("timeout") {
+                p["timeout"] = t.clone();
+            }
+            if let Some(r) = args.get("root") {
+                p["root"] = r.clone();
+            }
+            let (status, v) = adb_exec_value(api, &p).await;
+            let is_err = status != 200 || !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            (v.to_string(), is_err)
+        }
         "onlylink_state" => {
             let st = api.lock().unwrap();
             let view = bv(&st.cfg, "view", true);
             let sview = bv(&st.cfg, "serialView", true);
-            if !view && !sview {
-                return ("权限不足：需要开启 SSH 或串口的「查看信息」".into(), true);
+            let aview = bv(&st.cfg, "adbView", true);
+            if !view && !sview && !aview {
+                return ("权限不足：需要开启 SSH、串口或 ADB 的「查看信息」".into(), true);
             }
             if st.snap.is_none() {
                 return ("界面尚未上报状态，请保持 ONLYLINK 窗口打开".into(), true);
@@ -986,20 +1353,14 @@ async fn mcp_run(api: &Api, name: &str, args: &Value) -> (String, bool) {
         }
         "onlylink_terminal" => {
             let st = api.lock().unwrap();
-            let serial = st.session_kind(no).as_deref() == Some("serial");
-            let allowed = if serial {
-                bv(&st.cfg, "serialView", true)
-            } else {
-                bv(&st.cfg, "view", true)
+            let kind = st.session_kind(no).unwrap_or_else(|| "ssh".into());
+            let (allowed, label) = match kind.as_str() {
+                "serial" => (bv(&st.cfg, "serialView", true), "串口查看信息"),
+                "adb" => (bv(&st.cfg, "adbView", true), "ADB 查看信息"),
+                _ => (bv(&st.cfg, "view", true), "SSH 查看信息"),
             };
             if !allowed {
-                return (
-                    format!(
-                        "权限不足：需要开启「{}」",
-                        if serial { "串口查看信息" } else { "SSH 查看信息" }
-                    ),
-                    true,
-                );
+                return (format!("权限不足：需要开启「{}」", label), true);
             }
             match st.tail(no) {
                 Some(t) => (t, false),
@@ -1007,6 +1368,11 @@ async fn mcp_run(api: &Api, name: &str, args: &Value) -> (String, bool) {
             }
         }
         "onlylink_send" | "onlylink_disconnect" | "onlylink_reconnect" => {
+            let act = match name {
+                "onlylink_send" => "send",
+                "onlylink_disconnect" => "disconnect",
+                _ => "reconnect",
+            };
             let text = if name == "onlylink_send" {
                 let t = get_str(args, "text");
                 if t.is_empty() {
@@ -1016,37 +1382,60 @@ async fn mcp_run(api: &Api, name: &str, args: &Value) -> (String, bool) {
             } else {
                 String::new()
             };
-            if no == 0 {
-                return ("缺少 no（会话编号）".into(), true);
+            if name != "onlylink_send" && no == 0 {
+                let card = card_arg(args);
+                let addr = get_str(args, "addr");
+                if !card.is_empty() || !addr.is_empty() {
+                    let target = if !card.is_empty() {
+                        card
+                    } else {
+                        format!("adb:{}", addr)
+                    };
+                    let res = {
+                        let mut st = api.lock().unwrap();
+                        let kind_hint = if target.starts_with("adb:") { "adb" } else { "" };
+                        st.queue(act, 0, &target, "", kind_hint, "", "", "", "", 0, 0)
+                    };
+                    return handle_queued(api, res, "已完成").await;
+                }
             }
-            let act = match name {
-                "onlylink_send" => "send",
-                "onlylink_disconnect" => "disconnect",
-                _ => "reconnect",
-            };
+            if no == 0 {
+                return ("缺少 no（会话编号），或提供 ADB 设备的 card / addr".into(), true);
+            }
             let res = {
                 let mut st = api.lock().unwrap();
                 st.queue(act, no, &text, "", "", "", "", "", "", 0, 0)
             };
-            run_queued(api, res).await
+            handle_queued(api, res, "已完成").await
         }
         "onlylink_create_card" => {
             let kind = get_str(args, "kind");
-            let host = get_str(args, "host");
+            let mut host = get_str(args, "host");
+            let addr = get_str(args, "addr");
             let user = get_str(args, "user");
             let com = get_str(args, "com");
             let name = get_str(args, "name");
             let port = get_int(args, "port");
             let baud = get_int(args, "baud");
             let kind = if kind.is_empty() {
-                if com.is_empty() {
-                    "ssh".to_string()
-                } else {
+                if !com.is_empty() {
                     "serial".to_string()
+                } else if !addr.is_empty() {
+                    "adb".to_string()
+                } else {
+                    "ssh".to_string()
                 }
             } else {
-                kind
+                kind.to_ascii_lowercase()
             };
+            if kind == "adb" {
+                if host.is_empty() {
+                    host = addr;
+                }
+                if host.is_empty() {
+                    return ("kind=adb 需要 addr（如 192.168.1.5:5555）".into(), true);
+                }
+            }
             if kind == "ssh" && host.is_empty() {
                 return ("kind=ssh 需要 host".into(), true);
             }
@@ -1111,13 +1500,6 @@ fn card_arg(args: &Value) -> String {
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
     }
-}
-
-async fn run_queued(
-    api: &Api,
-    res: Result<i64, String>,
-) -> (String, bool) {
-    handle_queued(api, res, "已完成").await
 }
 
 async fn handle_queued(

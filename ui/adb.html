@@ -32,6 +32,7 @@
   <nav class="adb-tabs" role="tablist">
     <button class="adb-tab active" data-tab="remote" type="button">设备总览</button>
     <button class="adb-tab" data-tab="shell" type="button">ADB Shell</button>
+    <button class="adb-tab" data-tab="local" type="button">本地终端</button>
     <button class="adb-tab" data-tab="files" type="button">文件管理</button>
     <button class="adb-tab" data-tab="apps" type="button">应用管理</button>
     <button class="adb-tab" data-tab="procs" type="button">进程管理</button>
@@ -49,6 +50,10 @@
       <button class="term-scroll-cap adb-shell-cap up" id="shellCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
       <button class="term-scroll-cap adb-shell-cap down" id="shellCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
       <button class="adb-shell-copyfab" id="shellCopyFab" type="button" hidden>复制</button>
+      <div class="term-sel-handles" id="shellSelHandles" hidden>
+        <span class="term-sel-handle start" id="shellSelStart" data-edge="start" title="拖动调整选中起点"></span>
+        <span class="term-sel-handle end" id="shellSelEnd" data-edge="end" title="拖动调整选中终点"></span>
+      </div>
       <div class="adb-shell-pop" id="shellCmdPop" hidden></div>
     </div>
     <div class="adb-shell-bar">
@@ -56,6 +61,29 @@
       <input class="adb-shell-input" id="shellCmdInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 发送" />
       <button class="adb-btn small" id="shellCmdHist" type="button" title="历史命令">历史</button>
       <button class="adb-btn small" id="shellCmdQuick" type="button" title="常用命令">快捷</button>
+    </div>
+  </section>
+
+  <section class="adb-pane adb-pane-shell" data-pane="local">
+    <div class="adb-shell-head">
+      <div class="adb-h">本地终端 <span class="adb-spacer"></span><span class="adb-sub" id="localState">未连接</span><button class="adb-btn small" id="localCopy" type="button" title="复制选中内容；未选中时复制全部">复制</button><button class="adb-btn small" id="localClear" type="button" title="清屏">清屏</button><button class="adb-btn small" id="localReconnect" type="button">重连</button></div>
+    </div>
+    <div class="adb-shell-body">
+      <div class="adb-shell-term" id="localTerm"></div>
+      <button class="term-scroll-cap adb-shell-cap up" id="localCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+      <button class="term-scroll-cap adb-shell-cap down" id="localCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+      <button class="adb-shell-copyfab" id="localCopyFab" type="button" hidden>复制</button>
+      <div class="term-sel-handles" id="localSelHandles" hidden>
+        <span class="term-sel-handle start" id="localSelStart" data-edge="start" title="拖动调整选中起点"></span>
+        <span class="term-sel-handle end" id="localSelEnd" data-edge="end" title="拖动调整选中终点"></span>
+      </div>
+      <div class="adb-shell-pop" id="localCmdPop" hidden></div>
+    </div>
+    <div class="adb-shell-bar">
+      <span class="adb-shell-prompt">$</span>
+      <input class="adb-shell-input" id="localCmdInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 发送" />
+      <button class="adb-btn small" id="localCmdHist" type="button" title="历史命令">历史</button>
+      <button class="adb-btn small" id="localCmdQuick" type="button" title="常用命令">快捷</button>
     </div>
   </section>
 

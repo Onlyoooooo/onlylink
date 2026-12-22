@@ -625,7 +625,7 @@ body.shell-tab .adb-main{display:flex;flex-direction:column;overflow:hidden}
 body.shell-tab .adb-pane-shell.active{display:flex;flex:1 1 auto;min-height:0}
 .adb-shell-head{flex:0 0 auto}
 .adb-shell-head .adb-h{margin-bottom:0}
-#shellState.adb-shell-on{color:var(--gold,var(--green))}
+#shellState.adb-shell-on,#localState.adb-shell-on{color:var(--gold,var(--green))}
 .adb-shell-term{
   flex:1 1 auto;min-height:240px;width:100%;padding:8px 10px;box-sizing:border-box;
   border:1px solid var(--border-soft);border-radius:9px;background:var(--term-solid);overflow:hidden;
@@ -675,7 +675,7 @@ body.shell-tab .adb-pane-shell.active{display:flex;flex:1 1 auto;min-height:0}
 .adb-cmd-row:last-child{border-bottom:none}
 .adb-cmd-row:hover{background:var(--row-hover)}
 .adb-cmd-row .cm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--text)}
-.adb-shell-copyfab{position:absolute;right:16px;bottom:12px;z-index:6;height:25px;padding:0 10px;display:inline-flex;align-items:center;border:1px solid var(--accent-line);border-radius:6px;background:var(--menu-bg);color:var(--text);font:600 11.5px/1 "Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.34);transition:background .12s,border-color .12s,color .12s}
+.adb-shell-copyfab{position:fixed;z-index:65;height:24px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--accent-line);border-radius:6px;background:var(--menu-bg);color:var(--text);font:600 11.5px/1 "Segoe UI","Microsoft YaHei",sans-serif;letter-spacing:.2px;cursor:pointer;white-space:nowrap;box-shadow:0 5px 16px rgba(0,0,0,.32),0 0 0 1px var(--accent-soft),0 0 12px var(--accent-soft);backdrop-filter:blur(10px);transition:background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease}
 .adb-shell-copyfab[hidden]{display:none !important}
 .adb-shell-copyfab:hover{background:var(--accent-soft);color:var(--accent-2);border-color:var(--accent)}
 

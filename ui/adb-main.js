@@ -136,6 +136,8 @@ function adbColumnInner(){
         '<button class="adb-head-btn" data-adb-act="add" type="button" title="添加 ADB 地址" aria-label="添加 ADB 地址">＋</button>' +
         '<button class="adb-head-btn adb-head-find' + findingCls + '" data-adb-act="find" type="button" title="查找局域网 ADB 设备" aria-label="查找">' + ADB_FIND_SVG + '</button>' +
       '</span>' +
+      '<span class="session-col-line"></span>' +
+      (typeof window.__offlineEyeHtml === 'function' ? window.__offlineEyeHtml('adb') : '') +
     '</div>' +
     '<div class="session-col-list">' + (cards.join('') || empty) + '</div>';
 }
@@ -154,6 +156,7 @@ function paintAdbColumn(){
     if (oldDense) list.classList.add('dense');
     list.scrollTop = oldTop;
   }
+  if (typeof window.__applyOfflineVisibility === 'function') window.__applyOfflineVisibility();
 }
 
 let lastPaintHostsSig = '';
@@ -444,6 +447,48 @@ window.__adbAddHost = (rawAddr, note, connect)=>{
 };
 window.__adbCardClick = (card)=>{ handleCard(card); };
 window.__adbRefresh = ()=>{ ensureAdbStarted(); return refreshDevices(true); };
+window.__adbApiState = ()=>{
+  const hosts = loadHosts();
+  const devs = devices.map((d)=>({
+    serial:String(d.serial || ''),
+    state:String(d.state || ''),
+    usb:!!d.usb,
+    model:String(d.model || ''),
+    online:String(d.state || '') === 'device'
+  })).filter((d)=>d.serial);
+  return {
+    hosts: hosts.map((h)=>({
+      addr:h.addr,
+      note:h.note || '',
+      online:devs.some((d)=>d.serial === h.addr && d.state === 'device')
+    })),
+    devices: devs,
+    discovered: discovered.filter((f)=>f && f.addr).map((f)=>({ addr:f.addr, connected:!!f.connected }))
+  };
+};
+window.__adbApiPoll = ()=>{ ensureAdbStarted(); return refreshDevices(true); };
+window.__adbApiConnect = async (addr, open)=>{
+  ensureAdbStarted();
+  addr = normAddr(addr) || String(addr || '').trim();
+  if (!addr) return { ok:false, error:'地址格式不正确，请使用 IP:端口' };
+  const r = await rawApi('connect', { addr });
+  await refreshDevices(true);
+  if (r && r.ok){
+    const real = r.addr || addr;
+    if (open) setTimeout(()=>openAdbWindow(real), 160);
+    return { ok:true, addr:real, msg:r.msg || ('已连接 ' + real) };
+  }
+  return { ok:false, error:(r && (r.msg || r.error)) || '连接失败' };
+};
+window.__adbApiDisconnect = async (addr)=>{
+  ensureAdbStarted();
+  addr = String(addr || '').trim();
+  if (!addr) return { ok:false, error:'缺少设备地址' };
+  const r = await rawApi('disconnect', { addr });
+  await refreshDevices(true);
+  if (r && r.ok) return { ok:true, msg:r.msg || ('已断开 ' + addr) };
+  return { ok:false, error:(r && (r.msg || r.error)) || '断开失败' };
+};
 
 let uiPollBusy = false;
 async function pollUiRequests(){
