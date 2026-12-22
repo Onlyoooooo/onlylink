@@ -4133,6 +4133,9 @@ body.sq-sorting .sq-grip{cursor:grabbing}
 .save-btn.is-dirty:not(:disabled):hover,
 .modal-foot .mini-btn.save-btn.is-dirty:not(:disabled):hover,
 .btn.save-btn.is-dirty:not(:disabled):hover{background:linear-gradient(180deg,var(--btn-hover1),var(--btn-hover2));border-color:var(--btn-border);color:#fff}
+#btnSerialSave.save-btn:disabled{background:transparent;border-color:var(--border-soft);color:var(--text-faint);box-shadow:none}
+#btnSerialSave.save-btn.is-dirty:not(:disabled){background:transparent;border-color:var(--border);color:var(--text);box-shadow:none}
+#btnSerialSave.save-btn.is-dirty:not(:disabled):hover{background:var(--row-hover);border-color:var(--accent-line);color:var(--accent-2);box-shadow:none}
 
  
 .manage-body{padding-bottom:0}

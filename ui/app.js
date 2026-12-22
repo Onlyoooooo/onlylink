@@ -3759,8 +3759,29 @@ function checkHostKey(s){
   }
 }
 function serialUiCfg(s){
-  const base = (s && s.serial) || {};
-  return s && s.serialDraft ? Object.assign({}, base, s.serialDraft) : base;
+  return (s && s.serial) ? s.serial : {};
+}
+const SERIAL_SAVE_KEYS = ['port','baud','dataBits','parity','stop','flow','encoding','eol','hex','timestamp','echo'];
+function serialSnapshot(q){
+  q = q || {};
+  return {
+    port:String(q.port || '').toUpperCase(),
+    baud:Number(q.baud || 1500000),
+    dataBits:Number(q.dataBits || 8),
+    parity:String(q.parity || 'none').toLowerCase(),
+    stop:String(q.stop || '1'),
+    flow:String(q.flow || 'none').toLowerCase(),
+    encoding:String(q.encoding || 'utf-8').toLowerCase(),
+    eol:String(q.eol || 'crlf').toLowerCase(),
+    hex:!!q.hex,
+    timestamp:q.timestamp !== false,
+    echo:!!q.echo
+  };
+}
+function serialSnapshotsEqual(a, b){
+  const x = serialSnapshot(a);
+  const y = serialSnapshot(b);
+  return SERIAL_SAVE_KEYS.every(k => String(x[k]) === String(y[k]));
 }
 function setTopComboValue(input, val){
   if (input && document.activeElement !== input) input.value = String(val);
@@ -3833,14 +3854,8 @@ function updateSerialBar(s){
 function syncSerialSaveState(s){
   if (!el.btnSerialSave) return;
   s = s || serialTargetForUi();
-  if (!s || s.kind !== 'serial'){ markSaveButton(el.btnSerialSave, false); return; }
-  const base = s.serial || {};
-  const draft = s.serialDraft || null;
-  let dirty = false;
-  if (draft){
-    dirty = Object.keys(draft).some(k=>String(draft[k] == null ? '' : draft[k]) !== String(base[k] == null ? '' : base[k]));
-  }
-  markSaveButton(el.btnSerialSave, dirty);
+  if (!s || s.kind !== 'serial' || s.pane || !s.serialSaved){ markSaveButton(el.btnSerialSave, false); return; }
+  markSaveButton(el.btnSerialSave, !serialSnapshotsEqual(s.serial, s.serialSaved));
 }
 function updateSerialLogUI(p){
   if (!p || (!p.pane && p.kind !== 'serial')) return;
@@ -4731,7 +4746,6 @@ function connectSerialFromDialog(){
   if (serialEditing && serialEditing.kind === 'serial' && !serialEditing.pane){
     const s = serialEditing;
     s.serial = Object.assign({}, s.serial || {}, q);
-    s.serialDraft = null;
     s.host = q.port;
     s.port = q.baud;
     s.logFile = '';
@@ -4767,35 +4781,15 @@ function toggleSerialOption(key){
   const cur = serialUiCfg(s);
   const next = !cur[key];
   s.serial = Object.assign({}, s.serial || {}, {[key]: next});
-  s.serialDraft = Object.assign({}, s.serialDraft || {}, {[key]: next});
   updateSerialBar(s);
   serialSaveLast(s.serial);
-  serialPersistQuickOption(s, {[key]: next});
-}
-
-
-function serialPersistQuickOption(s, patch){
-  if (!s || !s.profileId) return;
-  try {
-    const list = loadSerialProfiles();
-    const idx = list.findIndex(x=>x.id === s.profileId);
-    if (idx < 0) return;
-    list[idx] = Object.assign({}, list[idx], patch || {});
-    saveSerialProfiles(list);
-  } catch(e){}
 }
 function toggleSerialTopOption(key){
   const s = serialTargetForUi();
   if (!s) return;
   const cur = serialUiCfg(s);
-  const next = !cur[key];
-  s.serialDraft = Object.assign({}, s.serialDraft || {}, {[key]: next});
-  
-
-  s.serial = Object.assign({}, s.serial || {}, {[key]: next});
-  serialSaveLast(s.serial);
-  serialPersistQuickOption(s, {[key]: next});
-  updateSerialBar(s);
+  const current = key === 'timestamp' ? cur.timestamp !== false : !!cur[key];
+  applySerialTopConfig(s, {[key]: !current});
 }
 function toggleSerialConnection(){
   const s = (active && active.kind === 'serial') ? active : (active && active.serialView && active.serialPane ? active.serialPane : null);
@@ -4940,30 +4934,54 @@ function openSerialTopMenu(kind){
 }
 function openSerialTopBaudMenu(){ openSerialTopMenu('baud'); }
 function closeSerialTopBaudMenu(){ closeSerialTopMenu('baud'); }
+function applySerialTopConfig(s, patch){
+  if (!s || s.kind !== 'serial' || s.pane || !patch) return false;
+  const before = s.serial || {};
+  const next = Object.assign({}, before, patch);
+  const nb = serialSnapshot(before);
+  const nn = serialSnapshot(next);
+  const changed = Object.keys(patch).some(k => String(nb[k]) !== String(nn[k]));
+  if (!changed) return false;
+  const restartKeys = ['port','baud','dataBits','parity','stop'];
+  const needRestart = restartKeys.some(k => String(nb[k]) !== String(nn[k]));
+  s.serial = next;
+  s.host = next.port || s.host;
+  s.port = Number(next.baud || s.port || 1500000);
+  serialSaveLast(next);
+  updateSerialBar(s);
+  if (needRestart && (s.mode === 'live' || s.mode === 'connecting')){
+    clearTermKeepPrompt(false);
+    s.serialClearOnLive = true;
+    serialRestart(s, '正在按新参数重连');
+  }
+  return true;
+}
 function applySerialTopChoice(kind, val){
   const s = serialTargetForUi();
   if (!s) return;
+  let patch = null;
   if (kind === 'baud'){
     const n = parseInt(String(val), 10);
     if (!(n >= 1 && n <= 10000000)) return;
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {baud:n});
+    patch = {baud:n};
     if (el.serialTopBaudInput) el.serialTopBaudInput.value = String(n);
   } else if (kind === 'frame'){
     const f = serialFrameParse(val);
     if (!f) return;
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {dataBits:f.dataBits, parity:f.parity, stop:f.stop});
+    patch = {dataBits:f.dataBits, parity:f.parity, stop:f.stop};
     if (el.serialTopFrameInput) el.serialTopFrameInput.value = serialFrameText(f);
   } else if (kind === 'encoding'){
     const enc = serialEncodingValue(val);
     if (!enc) return;
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {encoding:enc});
+    patch = {encoding:enc};
     if (el.serialTopEncodingInput) el.serialTopEncodingInput.value = serialEncodingName({encoding:enc});
   } else {
     const eol = serialEolValue(val);
     if (!eol) return;
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {eol:eol});
+    patch = {eol:eol};
     if (el.serialTopEolInput) el.serialTopEolInput.value = serialEolName({eol:eol});
   }
+  applySerialTopConfig(s, patch);
   updateSerialBar(s);
   closeSerialTopMenu(kind);
 }
@@ -4975,6 +4993,7 @@ function commitSerialTopInput(kind){
   const [, , input] = serialTopParts(kind);
   if (!s || !input) return false;
   const q = serialUiCfg(s);
+  let patch = null;
   if (kind === 'baud'){
     const n = parseInt(String(input.value || '').trim(), 10);
     if (!(n >= 1 && n <= 10000000)){
@@ -4982,7 +5001,7 @@ function commitSerialTopInput(kind){
       toast('波特率需为 1–10000000', 'err');
       return false;
     }
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {baud:n});
+    patch = {baud:n};
     input.value = String(n);
   } else if (kind === 'frame'){
     const f = serialFrameParse(input.value);
@@ -4991,7 +5010,7 @@ function commitSerialTopInput(kind){
       toast('数据格式示例：8N1、8E1、7O1', 'err');
       return false;
     }
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {dataBits:f.dataBits, parity:f.parity, stop:f.stop});
+    patch = {dataBits:f.dataBits, parity:f.parity, stop:f.stop};
     input.value = serialFrameText(f);
   } else if (kind === 'encoding'){
     const enc = serialEncodingValue(input.value);
@@ -4999,7 +5018,7 @@ function commitSerialTopInput(kind){
       input.value = serialEncodingName(q);
       return false;
     }
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {encoding:enc});
+    patch = {encoding:enc};
     input.value = serialEncodingName({encoding:enc});
   } else {
     const eol = serialEolValue(input.value);
@@ -5008,9 +5027,10 @@ function commitSerialTopInput(kind){
       toast('行尾可填 CRLF、LF、CR 或“无行尾”', 'err');
       return false;
     }
-    s.serialDraft = Object.assign({}, s.serialDraft || {}, {eol:eol});
+    patch = {eol:eol};
     input.value = serialEolName({eol:eol});
   }
+  applySerialTopConfig(s, patch);
   updateSerialBar(s);
   return true;
 }
@@ -7256,6 +7276,7 @@ function openSerialTab(q, profileId, forceNew){
     activateSession(existing);
     if (existing.mode !== 'live' && existing.mode !== 'connecting'){
       existing.serial = Object.assign({}, existing.serial || {}, cfg);
+      if (profileId || !existing.serialSaved) existing.serialSaved = serialSnapshot(existing.serial);
       existing.host = cfg.port;
       existing.port = cfg.baud;
       existing.profileId = profileId || existing.profileId || '';
@@ -7269,6 +7290,7 @@ function openSerialTab(q, profileId, forceNew){
     label:'串口 ' + cfg.port, note:'', serial:cfg
   });
   s.serial = Object.assign({}, cfg);
+  s.serialSaved = serialSnapshot(s.serial);
   s.profileId = profileId || '';
   s.temp = !!forceNew;
   activateSession(s);
@@ -7282,20 +7304,14 @@ function saveActiveSerialConfig(){
   for (const k of ['baud','frame','encoding','eol']){
     if (!commitSerialTopInput(k)) return;
   }
-  const before = Object.assign({}, s.serial || {});
-  const draft = s.serialDraft || {};
-  const q = Object.assign({}, before, draft);
+  const q = Object.assign({}, s.serial || {});
   q.port = String(q.port || s.host || '').toUpperCase();
   if (!q.port) return;
   q.note = serialNoteValue(q.note, q.port);
-  const restartKeys = ['port','baud','dataBits','parity','stop'];
-  const needRestart = restartKeys.some(k=>String(before[k] == null ? '' : before[k]) !== String(q[k] == null ? '' : q[k]));
   s.serial = q;
-  s.serialDraft = null;
   s.host = q.port;
   s.port = q.baud;
   serialSaveLast(q);
-  updateSerialBar(s);
   const pid = s.profileId || (active && active.kind === 'serial' ? active.profileId : '');
   if (pid && loadSerialProfiles().some(p=>p.id === pid)){
     addSerialProfile(q, pid);
@@ -7303,13 +7319,10 @@ function saveActiveSerialConfig(){
     const p = addSerialProfile(q);
     s.profileId = p.id;
   }
-  const willRestart = needRestart && (s.mode === 'live' || s.mode === 'connecting');
-  clearTermKeepPrompt(!willRestart);
-  if (willRestart){
-    s.serialClearOnLive = true;
-    serialRestart(s, '正在按新参数重连');
-  }
-  toast('串口参数已保存，已清屏并清空日志', 'ok');
+  s.temp = false;
+  s.serialSaved = serialSnapshot(q);
+  updateSerialBar(s);
+  toast('串口配置已保存', 'ok');
   renderTabs();
   renderPresetMenu();
 }
@@ -7884,7 +7897,6 @@ function switchSerialPortInTab(s, cfg){
   const port = String(cfg.port || '').toUpperCase();
   s.serial = Object.assign({}, s.serial || {}, cfg, {port});
   s.serial.note = serialNoteValue(s.serial.note, port);
-  s.serialDraft = null;
   s.serialBanner = null;
   s.serialClearOnLive = true;
   s.host = port;
