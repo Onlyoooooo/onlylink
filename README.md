@@ -1,6 +1,8 @@
 # ONLYLINK
 
-Windows 桌面端的 SSH / 串口一体化工作台。单文件 EXE，内嵌 WebView2 界面，Rust 内核。
+**SSH 窗口与 ADB 一体化工具**：集 SSH / SFTP、串口、ADB 设备管理、应用与文件管理、ADB Shell、无线投屏和系统监控于一个 Windows 桌面窗口，单文件 EXE，内嵌 WebView2 界面，Rust 内核。
+
+无需在终端与设备工具之间来回切换，一个窗口即可完成远程服务器运维、串口调试、Android 设备管理与投屏。
 
 ![ONLYLINK 主界面](docs/preview.webp)
 
