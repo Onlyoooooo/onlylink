@@ -2486,7 +2486,7 @@ body.resizing-cols .panel-tree *,body.resizing-cols .side-col *,body.resizing-co
 .modal-hint{font-size:var(--font-body);color:var(--text-dim);line-height:1.6}
 .modal-hint.save-warn{color:var(--amber);font-size:var(--font-body)}
 
-.conn-card{width:440px}
+.conn-card{width:440px;max-height:calc(100vh - 48px)}
 .conn-target{
   padding:10px 14px;font-size:var(--font-body);color:var(--text-dim);
   font-family:"Cascadia Mono",Consolas,monospace;
@@ -2494,13 +2494,20 @@ body.resizing-cols .panel-tree *,body.resizing-cols .side-col *,body.resizing-co
 }
 .conn-steps{
   padding:10px 14px;display:flex;flex-direction:column;gap:6px;min-height:92px;
+  max-height:min(240px,34vh);overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:var(--border) transparent;
   font-size:var(--font-body);color:var(--text-faint);font-family:"Cascadia Mono",Consolas,monospace;
 }
-.conn-step{display:flex;align-items:center;gap:8px}
+.conn-steps::-webkit-scrollbar,.conn-error::-webkit-scrollbar{width:5px}
+.conn-steps::-webkit-scrollbar-track,.conn-error::-webkit-scrollbar-track{background:transparent}
+.conn-steps::-webkit-scrollbar-thumb,.conn-error::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+.conn-step{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .conn-step .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 6px}
 .conn-step.err .dot{background:var(--red)}
 .conn-error{
   margin:0 14px 12px;padding:8px 10px;border-radius:5px;
+  max-height:min(168px,24vh);overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:var(--border) transparent;
   background:var(--red-soft);border:1px solid var(--red-line);
 }
 .conn-err-title{font-size:var(--font-body);color:var(--red);letter-spacing:.4px;margin-bottom:4px}

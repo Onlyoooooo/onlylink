@@ -14047,7 +14047,7 @@ function bindScriptDragSort(){
   document.addEventListener('visibilitychange', ()=>{ if (document.hidden) finish(); });
 }
 if (el.manageScriptList) bindScriptDragSort();
-const APP_VERSION = '7.0.0';
+const APP_VERSION = '8.0.0';
 const UPDATE_CACHE_KEY = 'sshlink.update.cache';
 const UPDATE_PROMPT_KEY = 'sshlink.update.prompted';
 const REPO_URL = 'https://github.com/Onlyoooooo/onlylink';

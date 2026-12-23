@@ -6,7 +6,7 @@
 
 ![ONLYLINK 主界面](docs/preview.webp)
 
-当前版本：**V7.0** · 平台：Windows 10 / 11 x64
+当前版本：**V8.0** · 平台：Windows 10 / 11 x64
 
 - 项目仓库：<https://github.com/Onlyoooooo/onlylink>
 - 发布页面：<https://github.com/Onlyoooooo/onlylink/releases>
@@ -18,6 +18,7 @@
 - 密码、私钥、ssh-agent 认证；HTTP CONNECT / SOCKS5 代理。
 - 多会话标签、PTY 尺寸同步、断线自动重连、主机指纹展示与变更告警。
 - xterm 终端渲染，支持复制、清屏、快捷命令、历史命令与命令面板。
+- 连接日志弹窗限制高度，连接步骤或错误信息过多时在弹窗内滚动显示。
 - 终端目录跟随：远程 shell 切换目录后，文件面板同步定位。
 - 会话卡片支持分组、排序、备注与快捷启动。
 
@@ -153,7 +154,7 @@ onlylink/
 ## 版本与发布
 
 - 版本号同时维护在 `Cargo.toml`、`assets/app.rc` 与前端版本标签中；`src/update.rs` 通过 `CARGO_PKG_VERSION` 读取当前版本。
-- GitHub Release 资产命名为 `ONLYLINK.exe`，标签使用 `v7.0.0` 这类格式。
+- GitHub Release 资产命名为 `ONLYLINK.exe`，标签使用 `v8.0.0` 这类格式。
 - 更新检查读取 `releases/latest`；下载完成后由独立脚本替换旧 EXE 并重启。
 - 发布前执行 `cargo build --release`，确认 `dist\ONLYLINK.exe` 的版本资源与文件哈希。
 
