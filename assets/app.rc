@@ -1,8 +1,8 @@
 1 ICON "app-icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 8,0,0,0
-PRODUCTVERSION 8,0,0,0
+FILEVERSION 9,0,0,0
+PRODUCTVERSION 9,0,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 {
@@ -12,11 +12,11 @@ FILETYPE 0x1
     {
       VALUE "CompanyName", "ONLY"
       VALUE "FileDescription", "ONLYLINK"
-      VALUE "FileVersion", "8.0.0"
+      VALUE "FileVersion", "9.0.0"
       VALUE "InternalName", "ONLYLINK"
       VALUE "OriginalFilename", "ONLYLINK.exe"
       VALUE "ProductName", "ONLYLINK"
-      VALUE "ProductVersion", "8.0.0"
+      VALUE "ProductVersion", "9.0.0"
     }
   }
   BLOCK "VarFileInfo"

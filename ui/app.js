@@ -1871,12 +1871,9 @@ function syncActiveSaveState(){
     !!connectProxy !== !!s.proxy;
   markSaveButton(el.btnSaveSession, dirty);
 }
-let imeWanted = null;
 function requestSessionIme(mode){
   if (mode === true) mode = 'en';
   else if (mode === false || !mode) mode = 'orig';
-  if (imeWanted === mode) return;
-  imeWanted = mode;
   const url = mode === 'en' ? '/win/ime-en' : (mode === 'zh' ? '/win/ime-zh' : '/win/ime-restore');
   try {
     fetch(url, {cache:'no-store'}).catch(()=>{});
@@ -14047,7 +14044,7 @@ function bindScriptDragSort(){
   document.addEventListener('visibilitychange', ()=>{ if (document.hidden) finish(); });
 }
 if (el.manageScriptList) bindScriptDragSort();
-const APP_VERSION = '8.0.0';
+const APP_VERSION = '9.0.0';
 const UPDATE_CACHE_KEY = 'sshlink.update.cache';
 const UPDATE_PROMPT_KEY = 'sshlink.update.prompted';
 const REPO_URL = 'https://github.com/Onlyoooooo/onlylink';

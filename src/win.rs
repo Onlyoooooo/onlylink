@@ -24,22 +24,126 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindow, IsWindowVisible,
+    DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetMessageW, GetSystemMetrics, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
     GetWindowRect, HWND_MESSAGE, IsIconic, IsZoomed, LoadIconW, LoadImageW, PostMessageW, IsWindow,
-    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, DestroyWindow, SetTimer,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, DestroyWindow, SetTimer,
     PostQuitMessage, LoadCursorW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, WNDCLASSW, DI_NORMAL, GWLP_WNDPROC,
     GetWindowLongPtrW, FindWindowW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, ULW_ALPHA,
     HICON, IMAGE_ICON, LR_DEFAULTCOLOR, MF_STRING, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
     SW_RESTORE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_TIMER, WM_DESTROY,
     WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, SPI_GETWORKAREA,
+    GUITHREADINFO,
 };
+
+#[link(name = "imm32")]
+extern "system" {
+    fn ImmGetDefaultIMEWnd(hwnd: HWND) -> HWND;
+    fn ImmGetContext(hwnd: HWND) -> isize;
+    fn ImmReleaseContext(hwnd: HWND, himc: isize) -> i32;
+    fn ImmGetOpenStatus(himc: isize) -> i32;
+    fn ImmSetOpenStatus(himc: isize, open: i32) -> i32;
+}
+
+const WM_IME_CONTROL: u32 = 0x0283;
+const IMC_GETOPENSTATUS: usize = 0x0005;
+const IMC_SETOPENSTATUS: usize = 0x0006;
+const IME_UNKNOWN: u32 = 2;
+
+static IME_ORIGINAL: AtomicU32 = AtomicU32::new(IME_UNKNOWN);
+
+unsafe fn ime_focus_window(fallback: HWND) -> HWND {
+    let fg = GetForegroundWindow();
+    if fg.is_null() {
+        return fallback;
+    }
+    let mut pid: u32 = 0;
+    let tid = GetWindowThreadProcessId(fg, &mut pid);
+    if pid != GetCurrentProcessId() || tid == 0 {
+        return fallback;
+    }
+    let mut info: GUITHREADINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    if GetGUIThreadInfo(tid, &mut info) != 0 {
+        if !info.hwndFocus.is_null() {
+            return info.hwndFocus;
+        }
+        if !info.hwndActive.is_null() {
+            return info.hwndActive;
+        }
+    }
+    fg
+}
+
+unsafe fn ime_query(hwnd: HWND) -> Option<bool> {
+    let target = ime_focus_window(hwnd);
+    let ime = ImmGetDefaultIMEWnd(target);
+    if !ime.is_null() {
+        let r = SendMessageW(ime, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0);
+        return Some(r != 0);
+    }
+    let himc = ImmGetContext(target);
+    if himc == 0 {
+        return None;
+    }
+    let open = ImmGetOpenStatus(himc) != 0;
+    ImmReleaseContext(target, himc);
+    Some(open)
+}
+
+unsafe fn ime_set(hwnd: HWND, open: bool) -> bool {
+    let target = ime_focus_window(hwnd);
+    let ime = ImmGetDefaultIMEWnd(target);
+    if !ime.is_null() {
+        SendMessageW(ime, WM_IME_CONTROL, IMC_SETOPENSTATUS, open as isize);
+        let now = SendMessageW(ime, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0);
+        if (now != 0) == open {
+            return true;
+        }
+    }
+    let himc = ImmGetContext(target);
+    if himc == 0 {
+        return false;
+    }
+    let ok = ImmSetOpenStatus(himc, open as i32);
+    let now = ImmGetOpenStatus(himc) != 0;
+    ImmReleaseContext(target, himc);
+    ok != 0 || now == open
+}
+
+unsafe fn ime_action(hwnd: HWND, action: &str) -> bool {
+    match action {
+        "ime-en" => {
+            if IME_ORIGINAL.load(Ordering::SeqCst) == IME_UNKNOWN {
+                if let Some(open) = ime_query(hwnd) {
+                    IME_ORIGINAL.store(open as u32, Ordering::SeqCst);
+                }
+            }
+            ime_set(hwnd, false);
+            true
+        }
+        "ime-zh" => {
+            ime_set(hwnd, true);
+            true
+        }
+        "ime-restore" => {
+            let orig = IME_ORIGINAL.swap(IME_UNKNOWN, Ordering::SeqCst);
+            if orig != IME_UNKNOWN {
+                ime_set(hwnd, orig != 0);
+            }
+            true
+        }
+        _ => false,
+    }
+}
 
 pub struct WindowCtl {
     pub hwnd: AtomicIsize,
@@ -365,7 +469,8 @@ impl WindowCtl {
                     start_resize(hwnd, edge, mw, mh);
                     true
                 }
-                "theme" | "ime-en" | "ime-zh" | "ime-restore" | "reset-webview" => true,
+                a if a.starts_with("ime-") => ime_action(h, a),
+                "theme" | "reset-webview" => true,
                 _ => false,
             }
         }
@@ -701,7 +806,7 @@ pub fn run(port: u16, ctl: std::sync::Arc<WindowCtl>) {
     )
     .ok();
     let window = WindowBuilder::new()
-        .with_title("ONLYLINK V8.0")
+        .with_title("ONLYLINK V9.0")
         .with_window_icon(icon)
         .with_decorations(false)
         .with_visible(false)

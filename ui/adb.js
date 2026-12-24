@@ -40,6 +40,19 @@ function adbShellTheme(){
   const t = document.documentElement.dataset.theme || 'dark';
   return t === 'light' ? ADB_XTERM_LIGHT : (t === 'glass' ? ADB_XTERM_GLASS : ADB_XTERM_DARK);
 }
+function requestAdbIme(mode){
+  try {
+    if (EMBED && window.parent && window.parent !== window && typeof window.parent.requestSessionIme === 'function'){
+      window.parent.requestSessionIme(mode);
+      return;
+    }
+  } catch(e){}
+  try { fetch('/win/ime-' + mode, {cache:'no-store'}).catch(()=>{}); } catch(e){}
+}
+document.addEventListener('focusin', (e)=>{
+  const t = e.target;
+  if (t && t.closest && t.closest('#shellTerm, #localTerm')) requestAdbIme('en');
+});
 function postParent(msg){
   if (EMBED && window.parent && window.parent !== window){
     try { window.parent.postMessage(msg, '*'); } catch(e){}
@@ -3086,7 +3099,7 @@ function connectAdbShellInFrame(){
     st.manual = false;
     setShellState('已连接', 'on');
     try { st.term.focus(); } catch(e){}
-    try { if (window.parent && typeof window.parent.requestSessionIme === 'function') window.parent.requestSessionIme('en'); } catch(e){}
+    requestAdbIme('en');
   };
   ws.onmessage = (ev)=>{
     if (st.ws !== ws) return;
@@ -3148,9 +3161,9 @@ function initShellTab(){
     } catch(e){}
     connectAdbShellInFrame();
   }
-  requestAnimationFrame(()=>{ try { if (st.fit) st.fit.fit(); } catch(e){} try { if (st.term) st.term.focus(); } catch(e){} syncShellCopyFab(); scheduleAdbTermFit(); });
+  requestAnimationFrame(()=>{ try { if (st.fit) st.fit.fit(); } catch(e){} try { if (st.term) st.term.focus(); } catch(e){} requestAdbIme('en'); syncShellCopyFab(); scheduleAdbTermFit(); });
 }
-function enterShellTab(){ initShellTab(); }
+function enterShellTab(){ requestAdbIme('en'); initShellTab(); }
 function syncShellScrollbar(){
   if (S.parentSuspended) return;
   const host = $('shellTerm');
@@ -3732,6 +3745,7 @@ function connectLocalShell(){
     setLocalState('已连接', 'on');
     sendLocalResize();
     try { st.term.focus(); } catch(e){}
+    requestAdbIme('en');
   };
   ws.onmessage = (ev)=>{
     if (st.ws !== ws) return;
@@ -3804,6 +3818,7 @@ function initLocalTab(){
       try { if (st.fit) st.fit.fit(); } catch(e){}
       connectLocalShell();
       try { if (st.term) st.term.focus(); } catch(e){}
+      requestAdbIme('en');
       syncLocalCopyFab();
     });
     return;
@@ -3812,11 +3827,12 @@ function initLocalTab(){
     try { if (st.fit) st.fit.fit(); } catch(e){}
     sendLocalResize();
     try { if (st.term) st.term.focus(); } catch(e){}
+    requestAdbIme('en');
     syncLocalCopyFab();
     scheduleAdbTermFit();
   });
 }
-function enterLocalTab(){ initLocalTab(); }
+function enterLocalTab(){ requestAdbIme('en'); initLocalTab(); }
 function syncLocalScrollbar(){
   if (S.parentSuspended) return;
   const host = $('localTerm');
