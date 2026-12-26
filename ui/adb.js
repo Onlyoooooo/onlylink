@@ -343,13 +343,15 @@ S.parentSuspended = !!(EMBED && PAUSED_START);
 if ($('topSerial')) $('topSerial').textContent = SERIAL;
 
 function setOnline(ok){
-  if (S.online === ok) return;
+  const prev = S.online;
   S.online = ok;
+  if (prev === ok) return;
   const dot = $('topDevDot');
   if (dot){
     dot.classList.toggle('off', !ok);
     dot.title = ok ? '设备在线' : '设备离线';
   }
+  postParent({ type:'adb-online', serial:SERIAL, online:ok, msg: ok ? '' : '设备离线' });
 }
 
 async function pollOnline(){
@@ -1288,16 +1290,36 @@ async function loadApps(force){
   $('appList').innerHTML = '<div class="adb-empty"><span class="adb-loading"></span> 正在读取应用列表…</div>';
   setAppFilterCounts(null);
   try {
-    const r = await api('apps', { serial: SERIAL }, { signal: ctl.signal });
+    const r = await api('apps', { serial: SERIAL, meta: false, cached: true }, { signal: ctl.signal });
     if (reqId !== appsReqSeq) return;
     if (!r.ok){
       $('appList').innerHTML = '<div class="adb-empty">' + esc(r.error || '读取失败') + '</div>';
       setAppFilterCounts(null);
       return;
     }
+    if (r.sdk && !(S.info && S.info.sdk)) S.info = Object.assign({}, S.info || {}, { sdk: r.sdk });
     S.apps = r.apps || [];
     renderApps();
     if (S.tab === 'procs') renderProcs();
+    if (!S.apps.length) return;
+    const items = S.apps.map((a)=>({ pkg: a.pkg, path: a.path }));
+    const r2 = await api('appmeta', { serial: SERIAL, items }, { signal: ctl.signal });
+    if (reqId !== appsReqSeq) return;
+    if (!r2 || !r2.ok || !r2.meta) return;
+    let changed = false;
+    for (const a of S.apps){
+      const m = r2.meta[a.pkg];
+      if (!m) continue;
+      if (m.label && m.label !== a.label){ a.label = m.label; changed = true; }
+      if (m.version && m.version !== a.version){ a.version = m.version; changed = true; }
+    }
+    if (changed){
+      const box = $('appList');
+      const top = box ? box.scrollTop : 0;
+      renderApps();
+      if (box && top > 0) box.scrollTop = top;
+      if (S.tab === 'procs') renderProcs();
+    }
   } finally {
     clearTimeout(timer);
     if (reqId === appsReqSeq){
@@ -2363,13 +2385,24 @@ function startPlaceTimer(){
   }
   schedulePlace();
 }
+let scPollSeq = 0;
 function stopScrcpyPolling(){
-  if (S.remotePollTimer){ clearInterval(S.remotePollTimer); S.remotePollTimer = 0; }
+  scPollSeq++;
+  if (S.remotePollTimer){ clearTimeout(S.remotePollTimer); S.remotePollTimer = 0; }
 }
 function startScrcpyPolling(){
   stopScrcpyPolling();
   if (S.parentSuspended) return;
-  S.remotePollTimer = setInterval(()=>{ if (S.tab === 'remote' && !S.parentSuspended) syncScrcpyStatus(); }, 1000);
+  const seq = scPollSeq;
+  const tick = async ()=>{
+    if (seq !== scPollSeq || S.tab !== 'remote' || S.parentSuspended) return;
+    await syncScrcpyStatus();
+    if (seq !== scPollSeq || S.tab !== 'remote' || S.parentSuspended) return;
+    const fast = !!(S.remoteLaunching || S.remoteStarting || S.remoteStopping);
+    S.remotePollTimer = setTimeout(tick, fast ? 250 : 1000);
+  };
+  const fast = !!(S.remoteLaunching || S.remoteStarting || S.remoteStopping);
+  S.remotePollTimer = setTimeout(tick, fast ? 250 : 1000);
 }
 let scStatusBusy = false;
 let scStatusEpoch = 0;
@@ -2498,14 +2531,17 @@ async function startScrcpyWithMode(embed){
   S.remoteEmbedded = false;
   S.remoteDetached = false;
   updateRemoteUi();
+  startScrcpyPolling();
   const wm = S.info && S.info.wm;
   const screenW = wm && wm.width > 0 ? wm.width : 0;
   const screenH = wm && wm.height > 0 ? wm.height : 0;
+  const sdk = S.info && S.info.sdk ? S.info.sdk : 0;
   let r = null;
   try {
     r = await api('scrcpy_start', {
       serial: SERIAL, embed: !!embed, maxSize: maxSize || undefined, bitrate,
       screenW: screenW || undefined, screenH: screenH || undefined,
+      sdk: sdk || undefined,
       stayAwake: !!(stayEl && stayEl.checked), turnScreenOff: !!(offEl && offEl.checked),
       audio: audioEl ? !!audioEl.checked : true
     });

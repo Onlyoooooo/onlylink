@@ -12,11 +12,11 @@ FILETYPE 0x1
     {
       VALUE "CompanyName", "ONLY"
       VALUE "FileDescription", "ONLYLINK"
-      VALUE "FileVersion", "9.0.0"
+      VALUE "FileVersion", "10.0.0"
       VALUE "InternalName", "ONLYLINK"
       VALUE "OriginalFilename", "ONLYLINK.exe"
       VALUE "ProductName", "ONLYLINK"
-      VALUE "ProductVersion", "9.0.0"
+      VALUE "ProductVersion", "10.0.0"
     }
   }
   BLOCK "VarFileInfo"

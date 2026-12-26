@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
-<title>ONLYLINK V9.0</title>
+<title>ONLYLINK V10.0</title>
 <link rel="stylesheet" href="/vendor/xterm.css" />
 <link rel="stylesheet" href="/vendor/cm/codemirror.min.css" />
 <link rel="stylesheet" href="/style.css" />
@@ -18,7 +18,7 @@
       <img src="/app-icon.png" alt="" draggable="false">
     </span>
     <span class="brand-name">ONLYLINK</span>
-    <span class="brand-ver" id="brandVersion">V9.0</span>
+    <span class="brand-ver" id="brandVersion">V10.0</span>
   </div>
 
   <div class="topbar-right">
@@ -1089,7 +1089,13 @@
         <input class="modal-input" id="adbSessNote" maxlength="40" spellcheck="false" autocomplete="off" placeholder="例如 客厅盒子" />
         <label class="modal-label" for="adbSessIp">设备地址</label>
         <div class="sess-host-row adb-sess-addr-row">
-          <input class="modal-input" id="adbSessIp" spellcheck="false" autocomplete="off" placeholder="IP 地址，例如 192.168.2.72" />
+          <div class="serial-combo adb-sess-ip-combo" id="adbSessIpCombo">
+            <input class="modal-input" id="adbSessIp" spellcheck="false" autocomplete="off" placeholder="IP 地址，例如 192.168.2.72" aria-haspopup="listbox" aria-expanded="false" />
+            <button class="serial-combo-arrow" id="btnAdbSessIpMenu" type="button" title="扫描结果" aria-label="扫描结果" aria-haspopup="listbox" aria-expanded="false">
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.2 4.1L6 7.9L9.8 4.1"/></svg>
+            </button>
+            <div class="serial-port-menu adb-sess-ip-menu" id="adbSessIpMenu" role="listbox" hidden></div>
+          </div>
           <span class="sess-port-sep">:</span>
           <input class="modal-input sess-port" id="adbSessPort" value="5555" inputmode="numeric" autocomplete="off" placeholder="5555" title="端口（留空默认 5555）" aria-label="端口" />
           <button class="mini-btn adb-sess-scan" id="adbSessScan" type="button" title="扫描局域网内的 ADB 设备">扫描</button>
@@ -1730,7 +1736,7 @@
             <img class="about-avatar" id="aboutAvatar" alt="ONLYLINK" draggable="false" hidden />
           </div>
           <div class="about-meta">
-            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V9.0</b></div>
+            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V10.0</b></div>
             <div class="about-meta-row"><span>功能实现</span><b>豆包 AI</b></div>
             <div class="about-meta-row"><span>测试人员</span><b>ONLY</b></div>
             <div class="about-meta-row"><span>项目地址</span><a class="about-link" id="aboutRepo" href="https://github.com/Onlyoooooo/onlylink" title="https://github.com/Onlyoooooo/onlylink">https://github.com/Onlyoooooo/onlylink</a></div>
@@ -1848,7 +1854,7 @@
   <div class="modal-card update-card">
     <div class="modal-head"><b id="updateTitle">发现新版本</b><span class="modal-x" id="updateX">✕</span></div>
     <div class="modal-body">
-      <div class="update-flow"><span id="updateFrom">V9.0</span><i>→</i><span class="update-new" id="updateTo">V9.0</span></div>
+      <div class="update-flow"><span id="updateFrom">V10.0</span><i>→</i><span class="update-new" id="updateTo">V10.0</span></div>
       <div class="update-prog" id="updateProg" hidden>
         <div class="update-bar"><i id="updateBar"></i></div>
         <div class="update-stat"><span id="updatePct">0%</span><span id="updateSpeed"></span></div>

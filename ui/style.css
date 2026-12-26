@@ -337,12 +337,14 @@ select option{background:var(--menu-bg);color:var(--text)}
 }
 .hist-row:hover .hist-edit{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-2)}
 .hist-edit:hover{border-color:var(--accent-line);color:var(--accent-2)}
-.hist-manage{
-  margin-left:auto;height:21px;padding:0 8px;display:inline-flex;align-items:center;
+.hist-menu-acts{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:0 0 auto}
+.hist-manage,.hist-refresh{
+  height:21px;padding:0 8px;display:inline-flex;align-items:center;
   border:1px solid var(--border);border-radius:4px;background:var(--panel-3);
   color:var(--text-dim);font:inherit;font-size:var(--font-note);letter-spacing:.3px;cursor:pointer;
 }
-.hist-manage:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-2)}
+.hist-manage:hover,.hist-refresh:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-2)}
+.hist-refresh.is-busy{opacity:.55;cursor:default}
 .hist-del{
   flex:0 0 auto;height:20px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;
   border:1px solid var(--red-line);border-radius:3px;background:transparent;color:var(--red);
@@ -2168,8 +2170,23 @@ body.resizing-cols .panel-tree *,body.resizing-cols .side-col *,body.resizing-co
 .sess-host-row #sessHost[readonly]{background:var(--panel-3);color:var(--text-dim);cursor:default}
 .sess-port-sep{flex:0 0 auto;color:var(--text-dim);font-family:"Cascadia Mono",Consolas,monospace;font-size:var(--font-title)}
 .sess-port{flex:0 0 80px;width:80px;padding:0 4px;text-align:center}
-.adb-sess-addr-row #adbSessIp{flex:1 1 auto;min-width:0}
+.adb-sess-addr-row .adb-sess-ip-combo{flex:1 1 auto;min-width:0}
 .adb-sess-addr-row .sess-port{flex:0 0 72px;width:72px}
+.adb-sess-ip-menu{
+  max-height:222px;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:var(--border) transparent;
+}
+.adb-sess-ip-menu::-webkit-scrollbar{width:5px}
+.adb-sess-ip-menu::-webkit-scrollbar-track{background:transparent}
+.adb-sess-ip-menu::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+.adb-sess-ip-menu::-webkit-scrollbar-thumb:hover{background:var(--text-faint)}
+.adb-sess-ip-menu .serial-menu-item{height:30px;padding-top:0;padding-bottom:0}
+.adb-sess-ip-menu .serial-menu-item b{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adb-sess-ip-menu .serial-menu-item span{flex:0 0 auto;color:var(--text-faint)}
+.adb-sess-ip-menu .serial-menu-item span.ok{color:var(--green)}
 .adb-sess-scan{flex:0 0 auto;height:32px;padding:0 11px;white-space:nowrap}
 .adb-sess-scan:disabled{opacity:.6;cursor:default}
 .sess-user-row{display:grid;grid-template-columns:minmax(100px,.8fr) minmax(0,1.35fr);gap:8px;align-items:end}
@@ -3945,7 +3962,7 @@ body.sq-sorting .sq-grip{cursor:grabbing}
  
 .hist-menu-head{padding:5px 11px}
 .hist-menu-head>span:first-child{display:inline-flex;align-items:center;height:24px}
-.hist-manage{height:24px;padding:0 11px;border-radius:5px;font-size:var(--font-body)}
+.hist-manage,.hist-refresh{height:24px;padding:0 11px;border-radius:5px;font-size:var(--font-body)}
 .host-menu-col-head{font-size:var(--font-body)}
 .host-menu-col-head>span:first-child{font-size:var(--font-body)}
 .host-menu-col-count{

@@ -598,6 +598,44 @@ fn img_size_fields() -> Vec<String> {
     vec![]
 }
 
+static DEVICE_SDK_CACHE: OnceLock<Mutex<HashMap<String, i32>>> = OnceLock::new();
+static DEVICE_SIZE_CACHE: OnceLock<Mutex<HashMap<String, (u32, u32)>>> = OnceLock::new();
+
+fn remember_device_sdk(serial: &str, sdk: i32) {
+    if serial.is_empty() || sdk <= 0 {
+        return;
+    }
+    let map = DEVICE_SDK_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        g.insert(serial.to_string(), sdk);
+    }
+}
+
+fn cached_device_sdk(serial: &str) -> i32 {
+    DEVICE_SDK_CACHE
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.get(serial).copied()))
+        .unwrap_or(0)
+}
+
+fn remember_device_size(serial: &str, width: u32, height: u32) {
+    if serial.is_empty() || width < 240 || height < 240 || width > 6000 || height > 6000 {
+        return;
+    }
+    let map = DEVICE_SIZE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        g.insert(serial.to_string(), (width, height));
+    }
+}
+
+fn cached_device_size(serial: &str) -> (f64, f64) {
+    DEVICE_SIZE_CACHE
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.get(serial).copied()))
+        .map(|(w, h)| (w as f64, h as f64))
+        .unwrap_or((0.0, 0.0))
+}
+
 fn wm_size(serial: &str) -> Value {
     let out = match adb_text(serial, &["shell", "wm size 2>/dev/null; wm density 2>/dev/null"], 4000) {
         Ok((_, o, e)) => if o.contains("size") || o.contains("density") { o } else { format!("{}{}", o, e) },
@@ -623,6 +661,7 @@ fn wm_size(serial: &str) -> Value {
             }
         }
     }
+    remember_device_size(serial, width, height);
     json!({"ok":true, "wm":{"width":width, "height":height, "density":density}})
 }
 
@@ -1174,6 +1213,7 @@ echo @END"#;
         }
     };
     let sdk: i32 = pv(6).parse().unwrap_or(0);
+    remember_device_sdk(serial, sdk);
     let cpu_lines = get("CPU");
     let mut cpu_model = String::new();
     let mut cores = 0;
@@ -1378,6 +1418,7 @@ echo @END"#;
             }
         }
     }
+    remember_device_size(serial, width, height);
     let mut net_route_if = String::new();
     let mut net_devs: HashMap<String, (u64, u64)> = HashMap::new();
     for l in get("NET") {
@@ -1521,10 +1562,11 @@ echo @END"#;
 }
 
 fn pm_packages_script() -> &'static str {
-    r#"echo @F
-pm list packages -f 2>/dev/null
+    r#"P=$(pm list packages -f 2>/dev/null)
+echo @F
+printf '%s\n' "$P"
 echo @Z
-pm list packages -f 2>/dev/null | sed 's/^package://; s/=[^=]*$//' | xargs stat -c '%s|%n' 2>/dev/null
+printf '%s\n' "$P" | sed 's/^package://; s/=[^=]*$//' | xargs stat -c '%s|%n' 2>/dev/null
 echo @T
 pm list packages -3
 echo @D
@@ -1562,8 +1604,24 @@ fn ensure_app_meta_cache_loaded() {
         let Some(arr) = v.as_array() else { continue; };
         let lab = arr.first().and_then(|x| x.as_str()).unwrap_or("").to_string();
         let ver = arr.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        labels.entry(k.clone()).or_insert(lab);
-        vers.entry(k.clone()).or_insert(ver);
+        let norm = if k.matches('|').count() >= 2 {
+            let mut parts = k.splitn(3, '|');
+            let _ = parts.next();
+            match (parts.next(), parts.next()) {
+                (Some(pkg), Some(apk)) if !pkg.is_empty() && apk.starts_with('/') => format!("{}|{}", pkg, apk),
+                _ => k.clone(),
+            }
+        } else {
+            k.clone()
+        };
+        let slot = labels.entry(norm.clone()).or_insert_with(|| lab.clone());
+        if slot.is_empty() && !lab.is_empty() {
+            *slot = lab;
+        }
+        let vslot = vers.entry(norm).or_insert_with(|| ver.clone());
+        if vslot.is_empty() && !ver.is_empty() {
+            *vslot = ver;
+        }
     }
 }
 
@@ -1620,8 +1678,8 @@ fn load_pkg_paths(serial: &str) -> HashMap<String, String> {
     map
 }
 
-fn label_key(serial: &str, pkg: &str, apk: &str) -> String {
-    format!("{}|{}|{}", serial, pkg, apk)
+fn label_key(pkg: &str, apk: &str) -> String {
+    format!("{}|{}", pkg, apk)
 }
 
 fn resolve_label(serial: &str, pkg: &str, apk: &str) -> String {
@@ -1631,7 +1689,7 @@ fn resolve_label(serial: &str, pkg: &str, apk: &str) -> String {
 fn resolve_meta(serial: &str, pkg: &str, apk: &str) -> (String, String) {
     if pkg.is_empty() || !apk.starts_with('/') { return (String::new(), String::new()); }
     ensure_app_meta_cache_loaded();
-    let key = label_key(serial, pkg, apk);
+    let key = label_key(pkg, apk);
     let cache = APP_LABEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let vcache = APP_VER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(g) = cache.lock() {
@@ -1682,7 +1740,7 @@ fn resolve_labels_parallel(serial: &str, items: &[(String, String)]) -> HashMap<
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     if let Ok(g) = cache.lock() {
         for (pkg, apk) in items {
-            if let Some(v) = g.get(&label_key(serial, pkg, apk)) {
+            if let Some(v) = g.get(&label_key(pkg, apk)) {
                 out.insert(pkg.clone(), v.clone());
             } else if seen.insert(pkg.clone()) && !out.contains_key(pkg) {
                 missing.push((pkg.clone(), apk.clone()));
@@ -1718,7 +1776,7 @@ fn resolve_metas_parallel(serial: &str, items: &[(String, String)]) -> HashMap<S
     let mut missing: Vec<(String, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (pkg, apk) in items {
-        let key = label_key(serial, pkg, apk);
+        let key = label_key(pkg, apk);
         let hit = cache.lock().ok().and_then(|g| g.get(&key).cloned());
         if let Some(lab) = hit {
             let ver = vcache.lock().ok().and_then(|m| m.get(&key).cloned()).unwrap_or_default();
@@ -1778,7 +1836,7 @@ fn resolve_process_labels(serial: &str, procs: &[Value]) -> HashMap<String, Stri
     let mut missing: Vec<(String, String)> = Vec::new();
     if let Ok(g) = cache.lock() {
         for (pkg, apk) in &items {
-            if let Some(lab) = g.get(&label_key(serial, pkg, apk)) {
+            if let Some(lab) = g.get(&label_key(pkg, apk)) {
                 if !lab.is_empty() {
                     out.insert(pkg.clone(), lab.clone());
                 }
@@ -1926,7 +1984,24 @@ fn foreground(serial: &str) -> Value {
     })
 }
 
-fn apps(serial: &str, meta: bool) -> Value {
+fn cached_metas(items: &[(String, String)]) -> HashMap<String, (String, String)> {
+    ensure_app_meta_cache_loaded();
+    let cache = APP_LABEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let vcache = APP_VER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut out = HashMap::new();
+    if let Ok(g) = cache.lock() {
+        for (pkg, apk) in items {
+            let key = label_key(pkg, apk);
+            if let Some(lab) = g.get(&key) {
+                let ver = vcache.lock().ok().and_then(|m| m.get(&key).cloned()).unwrap_or_default();
+                out.insert(pkg.clone(), (lab.clone(), ver));
+            }
+        }
+    }
+    out
+}
+
+fn apps(serial: &str, meta: bool, cached: bool) -> Value {
     let out = match adb_text(serial, &["shell", pm_packages_script()], 30000) {
         Ok((_, o, e)) => format!("{}{}", o, e),
         Err(e) => return json!({"ok":false, "error":e}),
@@ -1946,6 +2021,7 @@ fn apps(serial: &str, meta: bool) -> Value {
     }
     let get = |k: &str| -> Vec<String> { sec.get(k).cloned().unwrap_or_default() };
     let sdk: i32 = get("S").first().and_then(|x| x.trim().parse().ok()).unwrap_or(0);
+    remember_device_sdk(serial, sdk);
     let third: std::collections::HashSet<String> = get("T").iter().filter_map(|l| l.strip_prefix("package:")).map(|x| x.trim().to_string()).collect();
     let disabled: std::collections::HashSet<String> = get("D").iter().filter_map(|l| l.strip_prefix("package:")).map(|x| x.trim().to_string()).collect();
     let mut map: Vec<(String, String)> = Vec::new();
@@ -1973,7 +2049,13 @@ fn apps(serial: &str, meta: bool) -> Value {
         }
     }
     remember_pkg_paths(serial, &map);
-    let metas = if meta { resolve_metas_parallel(serial, &map) } else { HashMap::new() };
+    let metas = if meta {
+        resolve_metas_parallel(serial, &map)
+    } else if cached {
+        cached_metas(&map)
+    } else {
+        HashMap::new()
+    };
     let mut list = Vec::new();
     for (pkg, path) in map {
         let (label, version) = metas.get(&pkg).cloned().unwrap_or_default();
@@ -1994,6 +2076,28 @@ fn apps(serial: &str, meta: bool) -> Value {
         fa.cmp(&fb).then_with(|| a["pkg"].as_str().unwrap_or("").cmp(b["pkg"].as_str().unwrap_or("")))
     });
     json!({"ok":true, "sdk":sdk, "apps":list})
+}
+
+fn app_meta(serial: &str, p: &Value) -> Value {
+    let mut items: Vec<(String, String)> = Vec::new();
+    if let Some(arr) = p.get("items").and_then(|x| x.as_array()) {
+        for it in arr {
+            let pkg = it.get("pkg").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let path = it.get("path").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if !pkg.is_empty() && path.starts_with('/') {
+                items.push((pkg.to_string(), path.to_string()));
+            }
+        }
+    }
+    if items.is_empty() {
+        return json!({"ok":true, "meta":{}});
+    }
+    let metas = resolve_metas_parallel(serial, &items);
+    let mut obj = serde_json::Map::new();
+    for (pkg, (label, version)) in metas {
+        obj.insert(pkg, json!({"label":label, "version":version}));
+    }
+    json!({"ok":true, "meta":Value::Object(obj)})
 }
 
 fn parse_launcher_from_dump(dump: &str, pkg: &str) -> String {
@@ -3723,9 +3827,15 @@ fn scrcpy_start(p: &Value) -> Value {
     let serial = s(p, "serial");
     let _start_guard = ScrcpyStartGuard(serial.clone());
     let want_embed = p.get("embed").and_then(|x| x.as_bool()).unwrap_or(false);
-    let sdk: i32 = sh_first_line(&serial, "getprop ro.build.version.sdk").parse().unwrap_or(0);
+    let mut sdk = p.get("sdk").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+    if sdk <= 0 {
+        sdk = cached_device_sdk(&serial);
+    }
+    if sdk > 0 {
+        remember_device_sdk(&serial, sdk);
+    }
     if sdk > 0 && sdk < 21 {
-        return json!({"ok":false, "error": format!("scrcpy 需要 Android 5.0（API 21）及以上，当前设备为 Android {}", sh_first_line(&serial, "getprop ro.build.version.release"))});
+        return json!({"ok":false, "error": format!("scrcpy 需要 Android 5.0（API 21）及以上，当前设备 API {}", sdk)});
     }
     {
         let mut m = scrcpy_map().lock().unwrap();
@@ -3759,7 +3869,7 @@ fn scrcpy_start(p: &Value) -> Value {
         "--keyboard=sdk".into(),
         "--prefer-text".into(),
     ];
-    if !(audio && sdk >= 30) {
+    if !audio || (sdk > 0 && sdk < 30) {
         args.push("--no-audio".into());
     }
     if let Some(ms) = p.get("maxSize").and_then(|x| x.as_u64()) {
@@ -3786,6 +3896,7 @@ fn scrcpy_start(p: &Value) -> Value {
         let sw = num_f(p, "screenW");
         let sh = num_f(p, "screenH");
         if sw >= 240.0 && sh >= 240.0 && sw <= 6000.0 && sh <= 6000.0 {
+            remember_device_size(&serial, sw as u32, sh as u32);
             (sw, sh)
         } else {
             device_screen_size(&serial)
@@ -3883,7 +3994,14 @@ fn scrcpy_place_action(p: &Value) -> Value {
 }
 
 fn device_screen_size(serial: &str) -> (f64, f64) {
-    let out = sh_out(serial, "wm size 2>/dev/null; dumpsys input 2>/dev/null | grep -m1 -i orientation");
+    let (cw, ch) = cached_device_size(serial);
+    if cw >= 240.0 && ch >= 240.0 {
+        return (cw, ch);
+    }
+    let out = match adb_text(serial, &["shell", "wm size 2>/dev/null; dumpsys input 2>/dev/null | grep -m1 -i orientation"], 1600) {
+        Ok((_, o, e)) => if o.trim().is_empty() { e } else { o },
+        Err(_) => String::new(),
+    };
     let mut phys: Option<(f64, f64)> = None;
     let mut over: Option<(f64, f64)> = None;
     let parse_wh = |s: &str| -> Option<(f64, f64)> {
@@ -3913,6 +4031,7 @@ fn device_screen_size(serial: &str) -> (f64, f64) {
     }
     let (mut w, mut h) = over.or(phys).unwrap_or((1080.0, 1920.0));
     if landscape { std::mem::swap(&mut w, &mut h); }
+    remember_device_size(serial, w as u32, h as u32);
     (w, h)
 }
 
@@ -4152,7 +4271,8 @@ pub fn dispatch(p: &Value) -> Value {
         "find" => find_devices(p),
         "info" => info(&s(p, "serial")),
         "wm_size" => wm_size(&s(p, "serial")),
-        "apps" => apps(&s(p, "serial"), p.get("meta").and_then(|x| x.as_bool()).unwrap_or(true)),
+        "apps" => apps(&s(p, "serial"), p.get("meta").and_then(|x| x.as_bool()).unwrap_or(true), p.get("cached").and_then(|x| x.as_bool()).unwrap_or(false)),
+        "appmeta" => app_meta(&s(p, "serial"), p),
         "foreground" => foreground(&s(p, "serial")),
         "appinfo" => appinfo(&s(p, "serial"), &s(p, "pkg")),
         "appperms" => app_perms(&s(p, "serial"), &s(p, "pkg")),

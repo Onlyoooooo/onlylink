@@ -509,6 +509,7 @@
     const gpu = (gpuShort ? gpuShort[1] : gpuRaw);
     const gpuTitle = gpu + (r.opengl ? ' · GL ' + r.opengl : '');
     const socDisplay = friendlySocName(r);
+    const socCell = socDisplay;
     const res = r.wm && r.wm.width ? (r.wm.width + '×' + r.wm.height) : '';
     const dpi = r.wm && r.wm.density ? String(r.wm.density) : '';
     const resDpi = [res, dpi].filter(Boolean).join('·') || '—';
@@ -575,7 +576,17 @@
 
     const diskList = $('adbDiskList');
     if (diskList){
-      const storage = r.storage || [];
+      const seenMounts = new Set();
+      const storage = (r.storage || []).map((s)=>{
+        const raw = String(s.mount || '');
+        const mount = (raw.startsWith('/mnt/pass_through/') && raw.endsWith('/emulated')) ? '/data' : raw;
+        return Object.assign({}, s, { mount });
+      }).filter((s)=>{
+        const key = s.mount || '';
+        if (seenMounts.has(key)) return false;
+        seenMounts.add(key);
+        return true;
+      });
       diskList.innerHTML = storage.length ? storage.map((s)=>{
         const pRaw = s.size ? (s.used / s.size * 100) : (parseFloat(s.use) || 0);
         const p = Math.max(0, Math.min(100, pRaw));
@@ -627,11 +638,18 @@
   async function loadStatus(){
     if (!activeSerial) return;
     const serial = activeSerial;
+    const epoch = activeSession ? (activeSession.adbStateEpoch || 0) : 0;
     const r = await adbApi('info', {serial});
     if (serial !== activeSerial || !activeSession) return;
-    if (!r.ok){ renderOffline(r.error || '设备离线'); return; }
+    if ((activeSession.adbStateEpoch || 0) !== epoch) return;
+    if (!r.ok){
+      renderOffline(r.error || '设备离线');
+      if (typeof window.setAdbSessionOnline === 'function') window.setAdbSessionOnline(serial, false, r.error || '设备离线');
+      return;
+    }
     statusCache.set(serial, r);
     renderStatus(r, serial);
+    if (typeof window.setAdbSessionOnline === 'function') window.setAdbSessionOnline(serial, true, '');
   }
   async function loadSideProcs(){
     if (!activeSerial) return;
@@ -1478,6 +1496,17 @@
     }
   });
 
+  window.__adbWorkspaceRefresh = function(serial){
+    const key = String(serial || '').trim();
+    if (!key || activeSerial !== key) return;
+    loadStatus();
+    loadSideProcs();
+    loadAdbTree(key, true);
+    const entry = currentEntry || frames.get(key);
+    if (entry && entry.el && entry.el.contentWindow){
+      try { entry.el.contentWindow.postMessage({type:'adb-resume'}, location.origin); } catch(e){}
+    }
+  };
   window.__adbWorkspaceActivate = function(s){
     if (!s) return;
     const serial = String(s.adbSerial || s.host || '').trim();

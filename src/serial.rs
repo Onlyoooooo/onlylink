@@ -72,7 +72,7 @@ fn open_log(cfg: &SerialCfg) -> (Option<File>, String) {
     };
     let _ = std::fs::create_dir_all(&dir);
     let safe_port = cfg.port.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-    let path = PathBuf::from(&dir).join(format!("{}.log", safe_port));
+    let path = PathBuf::from(&dir).join(format!("{}.txt", safe_port));
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(mut f) => {
             
@@ -244,7 +244,7 @@ fn run(mut cfg: SerialCfg, rx: Receiver<Cmd>, out: UnboundedSender<String>) {
                         cfg.log_dir.clone()
                     };
                     let safe_port = cfg.port.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-                    let path = PathBuf::from(&dir).join(format!("{}.log", safe_port));
+                    let path = PathBuf::from(&dir).join(format!("{}.txt", safe_port));
                     drop(logf.take());
                     let _ = std::fs::remove_file(&path);
                     let (nf, file) = open_log(&cfg);
@@ -284,6 +284,6 @@ pub fn ports_json() -> serde_json::Value {
 pub fn clear_log(port: &str, dir: &str) -> bool {
     let d = if dir.trim().is_empty() { default_log_dir() } else { dir.to_string() };
     let safe = port.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-    let path = PathBuf::from(d).join(format!("{}.log", safe));
+    let path = PathBuf::from(d).join(format!("{}.txt", safe));
     std::fs::remove_file(path).is_ok()
 }

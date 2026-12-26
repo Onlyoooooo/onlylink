@@ -1647,19 +1647,140 @@ function syncAdbConnbar(s){
     const rawType = s.adbView === 'workspace' ? (wireless ? 'ADB · 无线' : 'ADB · USB') : 'ADB Shell';
     typeEl.value = translateCore(rawType);
   }
-  const live = s.mode === 'live' || s.adbView === 'workspace';
+  const live = s.mode === 'live';
   const dot = document.getElementById('adbConnDot');
   if (dot) dot.classList.toggle('off', !live);
   const state = document.getElementById('adbConnState');
-  if (state) state.textContent = live ? '已连接' : (s.mode === 'connecting' ? '连接中' : '未连接');
+  if (state) state.textContent = live ? '已连接' : (s.mode === 'connecting' ? '连接中' : (s.adbOffline ? '设备离线' : '未连接'));
   const btn = document.getElementById('adbConnToggle');
   if (btn){
     btn.dataset.state = live ? 'live' : (s.mode === 'connecting' ? 'connecting' : 'idle');
     const lab = btn.querySelector('.btn-label');
     if (lab) lab.textContent = live ? '断开' : (s.mode === 'connecting' ? '连接中' : '连接');
-    btn.title = live ? '断开当前 ADB 会话' : '重新连接当前 ADB Shell';
+    const isWorkspace = s.adbView === 'workspace';
+    btn.title = live
+      ? (isWorkspace ? '断开当前 ADB 设备' : '断开当前 ADB Shell')
+      : (s.mode === 'connecting'
+        ? (isWorkspace ? '正在连接当前 ADB 设备' : '正在连接当前 ADB Shell')
+        : (isWorkspace ? '重新连接当前 ADB 设备' : '重新连接当前 ADB Shell'));
   }
   if (typeof localizeSubtree === 'function'){ try { localizeSubtree(bar); } catch(e){} }
+}
+function setAdbSessionOnline(serial, online, msg){
+  const key = String(serial || '').trim();
+  if (!key) return;
+  sessions.forEach(s=>{
+    if (!s || s.closed || s.kind !== 'adb' || s.host !== key) return;
+    if (s.adbView === 'workspace'){
+      if (s.adbReconnecting) return;
+      const next = online ? 'live' : 'error';
+      const changed = s.mode !== next || !!s.adbOffline !== !online;
+      s.adbOffline = !online;
+      s.mode = next;
+      s.statusText = online ? '设备在线' : (msg || '设备离线');
+      if (s === active) syncAdbConnbar(s);
+      if (changed) renderTabs();
+      return;
+    }
+    if (!online){
+      if (s.mode === 'live' && !s.adbOffline){
+        s.adbOffline = true;
+        s.adbManual = false;
+        try { if (s.ws) s.ws.close(); } catch(e){}
+        setMode(s, 'error', msg || 'ADB 设备已离线');
+        adbShellWriteBanner(s, 'ADB 设备已离线，点击右上角「连接」重新连接。', '\x1b[33m');
+      }
+    } else if (s.adbOffline){
+      s.adbOffline = false;
+    }
+  });
+}
+window.setAdbSessionOnline = setAdbSessionOnline;
+let adbSessionPollBusy = false;
+let adbSessionPollPending = false;
+async function refreshAdbSessionStates(){
+  if (document.hidden) return;
+  if (adbSessionPollBusy){ adbSessionPollPending = true; return; }
+  const list = sessions.filter(s=>s && !s.closed && s.kind === 'adb');
+  if (!list.length) return;
+  adbSessionPollBusy = true;
+  const targets = [];
+  const seen = new Set();
+  list.forEach(s=>{
+    if (s.closed || !s.host || seen.has(s.host)) return;
+    seen.add(s.host);
+    targets.push({ host:s.host, epoch:s.adbStateEpoch || 0 });
+  });
+  try {
+    const r = await fetch('/adb/devices', {cache:'no-store'}).then(x=>x.json());
+    if (!r || !Array.isArray(r.devices)) return;
+    const map = new Map();
+    r.devices.forEach(d=>{
+      if (d && d.serial) map.set(String(d.serial), String(d.state || ''));
+    });
+    targets.forEach(t=>{
+      const cur = sessions.find(s=>s && !s.closed && s.kind === 'adb' && s.host === t.host);
+      if (!cur || (cur.adbStateEpoch || 0) !== t.epoch) return;
+      const st = map.get(String(t.host));
+      const online = st === 'device';
+      const msg = st === 'unauthorized' ? '设备未授权' : '设备离线';
+      setAdbSessionOnline(t.host, online, online ? '' : msg);
+    });
+  } catch(e){}
+  finally {
+    adbSessionPollBusy = false;
+    if (adbSessionPollPending){
+      adbSessionPollPending = false;
+      refreshAdbSessionStates();
+    }
+  }
+}
+window.refreshAdbSessionStates = refreshAdbSessionStates;
+setInterval(refreshAdbSessionStates, 4000);
+async function reconnectAdbWorkspace(s){
+  if (!s || s.closed || s.adbReconnecting) return;
+  s.adbReconnecting = true;
+  s.adbStateEpoch = (s.adbStateEpoch || 0) + 1;
+  s.mode = 'connecting';
+  s.statusText = '正在重新连接';
+  if (s === active) syncAdbConnbar(s);
+  renderTabs();
+  let online = false;
+  try {
+    const devR = await fetch('/adb/devices', {cache:'no-store'}).then(r=>r.json()).catch(()=>null);
+    if (devR && Array.isArray(devR.devices)){
+      online = devR.devices.some(d=>d && d.serial === s.host && d.state === 'device');
+    }
+    if (!online && String(s.host).includes(':')){
+      const r = await fetch('/adb/api', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ action:'connect', addr:s.host })
+      }).then(r=>r.json()).catch(()=>null);
+      if (r && r.ok){
+        try { if (typeof window.__adbRefresh === 'function') await window.__adbRefresh(); } catch(e){}
+        online = true;
+      }
+    }
+  } catch(e){}
+  s.adbReconnecting = false;
+  if (s.closed) return;
+  if (online){
+    s.adbOffline = false;
+    s.mode = 'live';
+    s.statusText = '设备在线';
+    if (s === active) syncAdbConnbar(s);
+    renderTabs();
+    if (typeof window.__adbWorkspaceRefresh === 'function') window.__adbWorkspaceRefresh(s.host);
+    toast('已重新连接 ' + s.host, 'ok');
+  } else {
+    s.adbOffline = true;
+    s.mode = 'error';
+    s.statusText = '设备离线';
+    if (s === active) syncAdbConnbar(s);
+    renderTabs();
+    toast('设备离线，无法连接 ' + s.host, 'err');
+  }
 }
 (function bindAdbConnbar(){
   const ssh = document.getElementById('adbConnSsh');
@@ -1681,6 +1802,8 @@ function syncAdbConnbar(s){
     if (!active || active.kind !== 'adb') return;
     const cur = active;
     if (cur.adbView === 'workspace'){
+      if (cur.mode === 'connecting') return;
+      if (cur.mode !== 'live'){ reconnectAdbWorkspace(cur); return; }
       showConfirm({
         title: '断开 ADB 会话',
         text: '确定断开 ' + (cur.host || '当前设备') + ' 并关闭当前 ADB 设备会话？',
@@ -1781,6 +1904,10 @@ function syncAdbConnbar(s){
       openManageSessions();
       return;
     }
+    if (e.target.closest('[data-host-refresh]')){
+      refreshHostMenu(p.menu, renderAdbConnHostMenu);
+      return;
+    }
     if (handleAdbHostMenuClick(e, closeAdbConnHostMenu)) return;
     const edit = e.target.closest('.hist-edit');
     if (edit){
@@ -1798,6 +1925,10 @@ function syncAdbConnbar(s){
     const row = e.target.closest('.hist-row');
     if (!row) return;
     closeAdbConnHostMenu();
+    if (row.dataset.hostAutoPort){
+      openSerialDiscovered(row.dataset.hostAutoPort);
+      return;
+    }
     if (row.dataset.hostSid){
       const profile = loadSerialProfiles().find(x=>x.id === row.dataset.hostSid);
       if (profile) openSerialProfile(profile);
@@ -1828,6 +1959,8 @@ window.addEventListener('message', (ev)=>{
     closeSerialHostMenu();
     if (el.sessionHistoryMenu) popHide(el.sessionHistoryMenu);
     if (el.btnSessionHistory) el.btnSessionHistory.classList.remove('open');
+  } else if (m.type === 'adb-online' && m.serial){
+    refreshAdbSessionStates();
   }
 });
 function adbFramePost(msg){
@@ -3042,7 +3175,7 @@ Object.assign(EN_UI, {
   '用户组':'Group','用户组 读':'Group read','用户组 写':'Group write','用户组 执行':'Group execute','其他':'Other','其他 读':'Other read','其他 写':'Other write','其他 执行':'Other execute',
   '应用':'Apply','留空则使用 IP 地址':'Leave blank to use the IP address','SSH 登录密码（可选）':'SSH password (optional)','选择私钥文件':'Choose private key file',
   '改用密码':'Use password','加速访问':'Accelerated access','记住密码':'Remember password','留空则不显示备注':'Leave blank for no note',
-  '选择串口':'Select serial port','重新扫描本机串口':'Rescan local serial ports','扫描':'Scan','数据位':'Data bits','校验':'Parity','无':'None','奇':'Odd','偶':'Even',
+  '选择串口':'Select serial port','重新扫描本机串口':'Rescan local serial ports','扫描':'Scan','扫描结果':'Scan results','暂无扫描结果，请点击「扫描」':'No scan results yet. Click Scan to search.','数据位':'Data bits','校验':'Parity','无':'None','奇':'Odd','偶':'Even',
   '停止位':'Stop bits','流控':'Flow control','HEX 发送/显示':'HEX send / display','显示时间戳':'Timestamp','本地回显':'Local echo','测试连接':'Test connection',
   '游客访问：直接打开会话，不写入会话列表，关闭窗口后不保留连接信息':'Guest access: open a session without adding it to the list or retaining connection details after closing.',
   '连接串口':'Connect serial','HEX 发送 / 显示':'HEX send / display',
@@ -3148,6 +3281,8 @@ function translateCore(text){
     if (exact) return exact;
     let m = s.match(/^连接 (.+)$/);
     if (m) return 'Connect ' + m[1];
+    m = s.match(/^扫描完成，发现 (\d+) 台设备$/);
+    if (m) return 'Scan complete: ' + m[1] + (m[1] === '1' ? ' device' : ' devices') + ' found';
     m = s.match(/^编辑「(.+)」$/);
     if (m) return 'Edit “' + m[1] + '”';
     m = s.match(/^(\d+) 个$/);
@@ -3182,9 +3317,9 @@ function localizeTextNode(node){
   let rec = I18N_ORIG_TEXT.get(node);
   const cur = node.nodeValue;
   if (!rec){
-    rec = {src:cur, out:null};
+    rec = {src:cur, out:null, last:cur};
     I18N_ORIG_TEXT.set(node, rec);
-  } else if (rec.out != null && cur !== rec.out){
+  } else if (rec.last != null && cur !== rec.last){
     rec.src = cur; rec.out = null;
   }
   const raw = rec.src;
@@ -3195,6 +3330,7 @@ function localizeTextNode(node){
   const next = m[1] + out + m[3];
   if (next !== cur) node.nodeValue = next;
   rec.out = (out !== core) ? next : null;
+  rec.last = node.nodeValue;
 }
 function localizeAttributes(el){
   if (!el || el.nodeType !== 1 || !i18nAttrAllowed(el)) return;
@@ -3203,12 +3339,16 @@ function localizeAttributes(el){
   ['placeholder','title','aria-label'].forEach(name=>{
     if (!el.hasAttribute(name)) return;
     const cur = el.getAttribute(name);
-    if (rec[name] == null){ rec[name] = { src: cur, out: null }; }
-    else if (rec[name].out != null && cur !== rec[name].out){ rec[name] = { src: cur, out: null }; }
+    if (rec[name] == null){
+      rec[name] = { src: cur, out: null, last: cur };
+    } else if (rec[name].last != null && cur !== rec[name].last){
+      rec[name] = { src: cur, out: null, last: cur };
+    }
     const src = rec[name].src;
     const out = translateCore(src);
     if (out !== cur) el.setAttribute(name, out);
     rec[name].out = (out !== src) ? out : null;
+    rec[name].last = el.getAttribute(name);
   });
 }
 function localizeSubtree(root){
@@ -3716,6 +3856,7 @@ function setMode(s, mode, text){
     lsPath(s, '/');
   }
   if (s === active) updateConnToggle(s);
+  if (s === active && s.kind === 'adb') syncAdbConnbar(s);
   updateSerialBar(s);
   renderTabs();
 }
@@ -3855,8 +3996,10 @@ function markSerialLeftCurrent(port){
 function updateSerialBar(s){
   if (!el.serialbar) return;
   if (!s || s.kind !== 'serial'){
-    el.serialbar.classList.add('hide');
-    markSaveButton(el.btnSerialSave, false);
+    if (!active || active.kind !== 'serial'){
+      el.serialbar.classList.add('hide');
+      markSaveButton(el.btnSerialSave, false);
+    }
     return;
   }
   const visible = (s === active) || (s.pane && s.owner === active && s.owner.serialView);
@@ -5355,8 +5498,16 @@ function checkSessionHealth(){
   });
 }
 setInterval(checkSessionHealth, 4000);
-document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) checkSessionHealth(); });
-window.addEventListener('online', checkSessionHealth);
+document.addEventListener('visibilitychange', ()=>{
+  if (!document.hidden){
+    checkSessionHealth();
+    refreshAdbSessionStates();
+  }
+});
+window.addEventListener('online', ()=>{
+  checkSessionHealth();
+  refreshAdbSessionStates();
+});
 
 
 
@@ -6283,7 +6434,7 @@ function renderPresetMenu(){
   if (!el.presetMenu) return;
   const adbCol = adbHostMenuRowsHtml();
   el.presetMenu.innerHTML =
-    '<div class="hist-menu-head"><span>选择主机</span><button class="hist-manage" type="button">管理</button></div>' +
+    '<div class="hist-menu-head"><span>选择主机</span><span class="hist-menu-acts"><button class="hist-manage" type="button">管理</button><button class="hist-refresh" data-host-refresh type="button">刷新</button></span></div>' +
     '<div class="host-menu-cols">' +
       '<div class="host-menu-col" data-col="ssh">' +
         '<div class="host-menu-col-head"><span>SSH</span><span class="host-menu-col-count">' + presetList.length + '</span></div>' +
@@ -6338,7 +6489,7 @@ function hostMenuSharedHtml(){
       </span>
     </div>`).join('');
   const adbCol = adbHostMenuRowsHtml();
-  return '<div class="hist-menu-head"><span>选择主机</span><button class="hist-manage" data-host-manage type="button">管理</button></div>' +
+  return '<div class="hist-menu-head"><span>选择主机</span><span class="hist-menu-acts"><button class="hist-manage" data-host-manage type="button">管理</button><button class="hist-refresh" data-host-refresh type="button">刷新</button></span></div>' +
     '<div class="host-menu-cols">' +
       '<div class="host-menu-col" data-col="ssh">' +
         '<div class="host-menu-col-head"><span>SSH</span><span class="host-menu-col-count">' + presetList.length + '</span></div>' +
@@ -6353,6 +6504,24 @@ function hostMenuSharedHtml(){
         '<div class="host-menu-col-list">' + adbCol.html + '</div>' +
       '</div>' +
     '</div>';
+}
+function refreshHostMenu(menu, rerender){
+  if (!menu || typeof rerender !== 'function') return;
+  const btn = menu.querySelector('[data-host-refresh]');
+  if (btn && btn.disabled) return;
+  if (btn){ btn.disabled = true; btn.classList.add('is-busy'); }
+  let adbP = null;
+  try { adbP = (typeof window.__adbRefresh === 'function') ? window.__adbRefresh() : null; } catch(e){ adbP = null; }
+  let presetP = null;
+  let serialP = null;
+  try { presetP = refreshPresetStatuses(); } catch(e){ presetP = null; }
+  try { serialP = refreshSerialPresence(); } catch(e){ serialP = null; }
+  const delay = new Promise((resolve)=>setTimeout(resolve, 320));
+  Promise.all([Promise.resolve(adbP).catch(()=>null), Promise.resolve(presetP).catch(()=>null), Promise.resolve(serialP).catch(()=>null), delay])
+    .then(()=>{
+      if (!menu.isConnected) return;
+      try { rerender(); } catch(e){}
+    });
 }
 function renderSerialHostMenu(){
   if (!el.serialHostMenu) return;
@@ -6493,7 +6662,7 @@ function invalidatePresetStatus(s){
   refreshPresetStatuses();
 }
 function refreshPresetStatuses(){
-  if (!presetList.length) return;
+  if (!presetList.length) return Promise.resolve();
   const px = readProxyCfg();
   const entries = [];
   presetList.forEach((p)=>{
@@ -6515,8 +6684,8 @@ function refreshPresetStatuses(){
     entries.push({ key, item });
   });
   applyPresetStatus();
-  if (!entries.length) return;
-  fetch('/probe/batch', {
+  if (!entries.length) return Promise.resolve();
+  return fetch('/probe/batch', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({ items: entries.map(e=>e.item) })
@@ -6590,9 +6759,9 @@ function serialMenuActive(){
   return !!((el.presetMenu && popIsOpen(el.presetMenu)) || (el.serialHostMenu && popIsOpen(el.serialHostMenu)));
 }
 function refreshSerialPresence(){
-  if (serialPresenceBusy) return;
+  if (serialPresenceBusy) return Promise.resolve();
   serialPresenceBusy = true;
-  fetch('/serial/ports', {cache:'no-store'})
+  return fetch('/serial/ports', {cache:'no-store'})
     .then(r=>r.json())
     .then(j=>{
       const items = serialOnlineItems(j);
@@ -7357,6 +7526,10 @@ el.presetMenu.addEventListener('click', (e)=>{
     openManageSessions();
     return;
   }
+  if (e.target.closest('[data-host-refresh]')){
+    refreshHostMenu(el.presetMenu, renderPresetMenu);
+    return;
+  }
   if (handleAdbHostMenuClick(e, hidePresetMenu)) return;
   const edit = e.target.closest('.hist-edit');
   if (edit){
@@ -7729,6 +7902,7 @@ function setSessMode(mode){
   el.sessTest.hidden = sessMode !== 'ssh';
   if (el.sessTemp) el.sessTemp.hidden = false;
   el.sessSave.textContent = sessMode === 'adb' ? '保存并连接' : '保存配置';
+  if (sessMode !== 'adb') closeAdbSessScanMenu();
   if (sessMode === 'serial') scanAddSerialPorts();
   if (sessMode === 'adb'){
     syncSessSaveState();
@@ -7767,6 +7941,68 @@ function openSessionEditorFor(s){
   updateSessAuthUI();
 }
 let sessBase = null;
+let adbSessScanRows = [];
+let adbSessScanSeq = 0;
+function adbSessScanParts(){
+  return {
+    ip:document.getElementById('adbSessIp'),
+    port:document.getElementById('adbSessPort'),
+    combo:document.getElementById('adbSessIpCombo'),
+    btn:document.getElementById('btnAdbSessIpMenu'),
+    menu:document.getElementById('adbSessIpMenu')
+  };
+}
+function closeAdbSessScanMenu(){
+  const p = adbSessScanParts();
+  if (p.menu) p.menu.hidden = true;
+  if (p.combo) p.combo.classList.remove('open');
+  if (p.ip) p.ip.setAttribute('aria-expanded', 'false');
+  if (p.btn) p.btn.setAttribute('aria-expanded', 'false');
+}
+function renderAdbSessScanMenu(){
+  const p = adbSessScanParts();
+  if (!p.menu) return;
+  if (!adbSessScanRows.length){
+    p.menu.innerHTML = '<div class="serial-menu-empty">暂无扫描结果，请点击「扫描」</div>';
+    return;
+  }
+  const cur = readAdbSessAddr().addr;
+  p.menu.innerHTML = '<div class="hist-menu-head"><span>扫描结果</span><span class="en">SCAN</span></div>' + adbSessScanRows.map((f, i)=>{
+    const addr = String(f.addr || '');
+    const sel = addr === cur;
+    const ok = !!f.connected;
+    return '<button class="serial-menu-item' + (sel ? ' sel' : '') + '" type="button" role="option" aria-selected="' + (sel ? 'true' : 'false') + '" data-adb-scan-i="' + i + '">' +
+      '<b>' + esc(addr) + '</b><span' + (ok ? ' class="ok"' : '') + '>' + (ok ? '已连接' : '未响应') + '</span></button>';
+  }).join('');
+}
+function openAdbSessScanMenu(){
+  const p = adbSessScanParts();
+  if (!p.menu || !p.menu.hidden) return;
+  renderAdbSessScanMenu();
+  p.menu.hidden = false;
+  if (p.combo) p.combo.classList.add('open');
+  if (p.ip) p.ip.setAttribute('aria-expanded', 'true');
+  if (p.btn) p.btn.setAttribute('aria-expanded', 'true');
+  if (p.combo) fitComboMenuInCard(p.menu, p.combo, p.combo.closest('.modal-card'));
+}
+function resetAdbSessScanResults(){
+  adbSessScanSeq++;
+  adbSessScanRows = [];
+  closeAdbSessScanMenu();
+  const p = adbSessScanParts();
+  if (p.menu) p.menu.innerHTML = '';
+}
+function adbSessApplyAddr(addr){
+  const raw = String(addr || '').trim();
+  const i = raw.lastIndexOf(':');
+  const ip = i >= 0 ? raw.slice(0, i) : raw;
+  const port = i >= 0 ? raw.slice(i + 1) : '5555';
+  const p = adbSessScanParts();
+  if (p.ip) p.ip.value = ip;
+  if (p.port) p.port.value = port || '5555';
+  closeAdbSessScanMenu();
+  syncSessSaveState();
+}
 function sessFormSnapshot(){
   return JSON.stringify({
     note: String(el.sessNote.value || ''),
@@ -7830,6 +8066,7 @@ function openSessionModal(index, autoConnect){
   if (adbIpEl) adbIpEl.value = '';
   if (adbPortEl) adbPortEl.value = '5555';
   if (adbNoteEl) adbNoteEl.value = '';
+  resetAdbSessScanResults();
   fillAddSerialForm(Object.assign({}, serialLoadLast(), {baud:1500000}));
   const p = sessEditIndex >= 0 ? presetList[sessEditIndex] : null;
   el.sessTitle.textContent = p ? '编辑会话' : '添加会话';
@@ -7866,6 +8103,7 @@ function openSessionModal(index, autoConnect){
 function closeSessionModal(){
   popHide(el.sessModal);
   closeAddSerialPortMenu();
+  resetAdbSessScanResults();
   sessEditIndex = -1;
   sessAutoConnect = false;
   sessEditSession = null;
@@ -8374,6 +8612,10 @@ el.serialHostMenu.addEventListener('click', (e)=>{
     openManageSessions();
     return;
   }
+  if (e.target.closest('[data-host-refresh]')){
+    refreshHostMenu(el.serialHostMenu, renderSerialHostMenu);
+    return;
+  }
   if (handleAdbHostMenuClick(e, closeSerialHostMenu)) return;
   const edit = e.target.closest('.hist-edit');
   if (edit){
@@ -8639,7 +8881,10 @@ if (el.sessModal){
   const ipEl = document.getElementById('adbSessIp');
   const portEl = document.getElementById('adbSessPort');
   const scanEl = document.getElementById('adbSessScan');
+  const menuEl = document.getElementById('adbSessIpMenu');
+  const arrowEl = document.getElementById('btnAdbSessIpMenu');
   if (ipEl) ipEl.addEventListener('input', ()=>{
+    closeAdbSessScanMenu();
     const raw = ipEl.value.trim();
     if (raw.includes(':')){
       const i = raw.lastIndexOf(':');
@@ -8651,6 +8896,7 @@ if (el.sessModal){
     }
     syncSessSaveState();
   });
+  if (ipEl) ipEl.addEventListener('click', ()=>{ closeAdbSessScanMenu(); });
   if (ipEl) ipEl.addEventListener('keydown', (e)=>{
     if (e.key === 'Enter'){ e.preventDefault(); if (portEl && !portEl.value.trim()) portEl.value = '5555'; el.sessSave.click(); }
   });
@@ -8660,8 +8906,37 @@ if (el.sessModal){
   if (portEl) portEl.addEventListener('keydown', (e)=>{
     if (e.key === 'Enter'){ e.preventDefault(); el.sessSave.click(); }
   });
+  if (arrowEl) arrowEl.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    if (!menuEl) return;
+    if (menuEl.hidden) openAdbSessScanMenu(); else closeAdbSessScanMenu();
+  });
+  if (menuEl) menuEl.addEventListener('click', (e)=>{
+    const item = e.target.closest('[data-adb-scan-i]');
+    if (!item) return;
+    const f = adbSessScanRows[+item.dataset.adbScanI];
+    if (f) adbSessApplyAddr(f.addr);
+  });
+  document.addEventListener('pointerdown', (e)=>{
+    const p = adbSessScanParts();
+    if (p.menu && !p.menu.hidden && p.combo && !p.combo.contains(e.target)) closeAdbSessScanMenu();
+  }, true);
+  document.addEventListener('keydown', (e)=>{
+    if (e.key !== 'Escape') return;
+    const p = adbSessScanParts();
+    if (p.menu && !p.menu.hidden){
+      e.preventDefault();
+      e.stopPropagation();
+      closeAdbSessScanMenu();
+    }
+  }, true);
+  window.addEventListener('resize', ()=>{
+    const p = adbSessScanParts();
+    if (p.menu && !p.menu.hidden && p.combo) fitComboMenuInCard(p.menu, p.combo, p.combo.closest('.modal-card'));
+  });
   if (scanEl) scanEl.addEventListener('click', async ()=>{
     if (scanEl.disabled) return;
+    const seq = ++adbSessScanSeq;
     scanEl.disabled = true;
     const oldTxt = scanEl.textContent;
     scanEl.textContent = '扫描中…';
@@ -8675,19 +8950,22 @@ if (el.sessModal){
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'find', ports: known })
       }).then((x)=>x.json()).catch(()=>null);
+      if (seq !== adbSessScanSeq) return;
+      if (sessMode !== 'adb' || !el.sessModal || el.sessModal.hidden) return;
       if (!r || !r.ok){ toast((r && (r.error || r.msg)) || '扫描失败', 'err'); return; }
       const rows = Array.isArray(r.found) ? r.found.filter((x)=>x && x.addr) : [];
-      if (!rows.length){ toast('未发现局域网 ADB 设备', 'err'); return; }
+      adbSessScanRows = rows;
+      if (!rows.length){
+        closeAdbSessScanMenu();
+        toast('扫描完成，发现 0 台设备', 'err');
+        return;
+      }
       const pick = rows.find((x)=>x.connected) || rows[0];
-      const addr = String(pick.addr || '').trim();
-      const i = addr.lastIndexOf(':');
-      const ip = i >= 0 ? addr.slice(0, i) : addr;
-      const port = i >= 0 ? addr.slice(i + 1) : '5555';
-      if (ipEl) ipEl.value = ip;
-      if (portEl) portEl.value = port || '5555';
-      syncSessSaveState();
+      adbSessApplyAddr(pick.addr);
+      openAdbSessScanMenu();
+      toast('扫描完成，发现 ' + rows.length + ' 台设备', 'ok');
     } catch(e){
-      toast('扫描失败', 'err');
+      if (seq === adbSessScanSeq) toast('扫描失败', 'err');
     } finally {
       scanEl.disabled = false;
       scanEl.textContent = oldTxt || '扫描';
