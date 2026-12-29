@@ -4,6 +4,7 @@
 
 mod adb;
 mod api;
+mod apk;
 mod apkicon;
 mod localterm;
 mod serial;
@@ -73,7 +74,7 @@ fn single_instance_check() -> bool {
 
 fn notify_already_running() {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let title = wide("ONLYLINK V9.0");
+    let title = wide("ONLYLINK V11.0");
     unsafe {
         let h = FindWindowW(std::ptr::null(), title.as_ptr());
         if !h.is_null() {

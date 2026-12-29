@@ -806,7 +806,7 @@ pub fn run(port: u16, ctl: std::sync::Arc<WindowCtl>) {
     )
     .ok();
     let window = WindowBuilder::new()
-        .with_title("ONLYLINK V9.0")
+        .with_title("ONLYLINK V11.0")
         .with_window_icon(icon)
         .with_decorations(false)
         .with_visible(false)

@@ -111,6 +111,9 @@ const el = {
   btnSerialTimed:$('btnSerialTimed'), serialTimedPop:$('serialTimedPop'), serialTimedState:$('serialTimedState'),
   serialTimedInterval:$('serialTimedInterval'), serialTimedText:$('serialTimedText'),
   serialTimedStart:$('serialTimedStart'), serialTimedStop:$('serialTimedStop'),
+  serialLineWrap:$('serialLineWrap'), serialLinePop:$('serialLinePop'), btnSerialLine:$('btnSerialLine'),
+  serialDtrToggle:$('serialDtrToggle'), serialRtsToggle:$('serialRtsToggle'), serialBreakBtn:$('serialBreakBtn'),
+  serialPinCts:$('serialPinCts'), serialPinDsr:$('serialPinDsr'), serialPinCd:$('serialPinCd'), serialPinRi:$('serialPinRi'),
   btnSerialConn:$('btnSerialConn'), btnSerialSave:$('btnSerialSave'), btnSerialNewSession:$('btnSerialNewSession'),
   serialModal:$('serialModal'), serialTitle:$('serialTitle'), serialPort:$('serialPort'),
   serialCombo:$('serialCombo'), serialPortMenu:$('serialPortMenu'), btnSerialPortMenu:$('btnSerialPortMenu'),
@@ -968,6 +971,7 @@ function newSession(opts){
     kind,
     host:opts.host || '', port:opts.port || (kind === 'serial' ? 1500000 : 22), user:opts.user || 'root',
     pass:opts.pass || '', keyPath:opts.keyPath || '', proxy:!!opts.proxy,
+    jump:normalizeJump(opts.jump) || null,
     serial:opts.serial ? Object.assign({}, opts.serial) : null,
     mode:'idle',
     latency:-1,
@@ -1079,12 +1083,14 @@ function onTermData(s, d){
     if (!wsSend(s, {t:'in', d})) return;
     s.tx += d.length;
     if (s === active) updateCounters(s);
+    if (s.adbView === 'shell') syncBroadcastText(s, d);
     return;
   }
   if (s.kind === 'serial'){
     const bytes = new TextEncoder().encode(d);
     wsSend(s, {t:'serial_input', b:bytesToB64(bytes)});
     s.tx += bytes.length;
+    syncBroadcastBytes(s, bytes);
     const sq = serialUiCfg(s);
     if (sq.echo){
       const shown = d.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
@@ -1097,6 +1103,7 @@ function onTermData(s, d){
   }
   wsSend(s, {t:'input', b:strToB64(d)});
   s.tx += d.length; if (s === active) updateCounters(s);
+  syncBroadcastText(s, d);
 }
 
 function adbShellWriteBanner(s, text, cls){
@@ -1157,7 +1164,7 @@ function connectAdbShell(s){
     try { s.term.reset(); } catch(e){}
     s.adbBannerShown = true;
   }
-  adbShellWriteBanner(s, '› 正在连接 ADB Shell · ' + s.host, '\x1b[36m');
+  adbShellWriteBanner(s, trUi('› 正在连接 ADB Shell ·') + ' ' + s.host, '\x1b[36m');
   setMode(s, 'connecting', '正在连接 ADB Shell');
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(proto + '//' + location.host + '/adb/shell/ws?serial=' + encodeURIComponent(s.host));
@@ -1185,11 +1192,14 @@ function connectAdbShell(s){
     if (m.t === 'out'){
       const d = String(m.d || '');
       if (!d) return;
-      try { s.term.write(d); } catch(e){}
+      const follow = termIsAtBottom(s.term) || !document.hasFocus() || document.hidden;
+      try { s.term.write(d, ()=>{ if (follow) termFollowLatest(s, true); }); } catch(e){}
+      if (follow) termFollowLatest(s, true);
       s.rx += d.length;
+      checkTriggers(s, d);
       if (s === active) updateCounters(s);
     } else if (m.t === 'exit'){
-      adbShellWriteBanner(s, '[ADB Shell 已退出]', '\x1b[2m');
+      adbShellWriteBanner(s, trUi('[ADB Shell 已退出]'), '\x1b[2m');
     }
   };
   ws.onerror = ()=>{};
@@ -1203,7 +1213,7 @@ function connectAdbShell(s){
     }
     if (s.mode === 'live' || s.mode === 'connecting'){
       setMode(s, 'error', 'ADB Shell 连接已断开');
-      adbShellWriteBanner(s, 'ADB Shell 连接已断开，点击右上角「连接」重新连接。', '\x1b[33m');
+      adbShellWriteBanner(s, trUi('ADB Shell 连接已断开，点击右上角「连接」重新连接。'), '\x1b[33m');
     }
   };
 }
@@ -1215,7 +1225,7 @@ function disconnectAdbShell(s){
   s.ws = null;
   s.wsReady = false;
   setMode(s, 'idle', '已断开');
-  adbShellWriteBanner(s, '[已断开 ADB Shell]', '\x1b[2m');
+  adbShellWriteBanner(s, trUi('[已断开 ADB Shell]'), '\x1b[2m');
 }
 
  
@@ -1674,12 +1684,16 @@ function setAdbSessionOnline(serial, online, msg){
     if (s.adbView === 'workspace'){
       if (s.adbReconnecting) return;
       const next = online ? 'live' : 'error';
+      const wasOffline = !!s.adbOffline || s.mode === 'error';
       const changed = s.mode !== next || !!s.adbOffline !== !online;
       s.adbOffline = !online;
       s.mode = next;
       s.statusText = online ? '设备在线' : (msg || '设备离线');
       if (s === active) syncAdbConnbar(s);
       if (changed) renderTabs();
+      if (online && wasOffline && typeof window.__adbWorkspaceRefresh === 'function'){
+        setTimeout(()=>{ try { window.__adbWorkspaceRefresh(key); } catch(e){} }, 0);
+      }
       return;
     }
     if (!online){
@@ -1688,7 +1702,7 @@ function setAdbSessionOnline(serial, online, msg){
         s.adbManual = false;
         try { if (s.ws) s.ws.close(); } catch(e){}
         setMode(s, 'error', msg || 'ADB 设备已离线');
-        adbShellWriteBanner(s, 'ADB 设备已离线，点击右上角「连接」重新连接。', '\x1b[33m');
+        adbShellWriteBanner(s, trUi('ADB 设备已离线，点击右上角「连接」重新连接。'), '\x1b[33m');
       }
     } else if (s.adbOffline){
       s.adbOffline = false;
@@ -1948,7 +1962,12 @@ async function reconnectAdbWorkspace(s){
   document.addEventListener('keydown', (e)=>{
     if (e.key === 'Escape') closeAdbConnHostMenu();
   }, true);
-  window.addEventListener('scroll', closeAdbConnHostMenu, true);
+  window.addEventListener('scroll', (e)=>{
+    if (!p.box || p.box.hidden) return;
+    const t = e.target;
+    if (t && t.nodeType === 1 && (t === p.box || p.box.contains(t))) return;
+    closeAdbConnHostMenu();
+  }, true);
 })();
 window.addEventListener('message', (ev)=>{
   if (ev.origin !== location.origin) return;
@@ -1979,6 +1998,7 @@ function syncConnectbar(s){
     el.fUser.value = '';
     el.fPass.value = '';
     el.fHost.readOnly = false;
+    connectJump = {host:'',port:22,user:'',pass:'',key:''};
     if (el.btnSaveSession) markSaveButton(el.btnSaveSession, false);
     return;
   }
@@ -1988,6 +2008,7 @@ function syncConnectbar(s){
   el.fPass.value = s.pass || '';
   keyPath = s.keyPath || '';
   connectProxy = !!s.proxy;
+  connectJump = normalizeJump(s.jump) || {host:'',port:22,user:'',pass:'',key:''};
   pendingSessionNote = s.note || '';
   el.fHost.readOnly = !!s.host;
   syncActiveSaveState();
@@ -2001,7 +2022,8 @@ function syncActiveSaveState(){
     String(el.fUser.value || '').trim() !== String(s.user || '').trim() ||
     String(el.fPass.value || '') !== String(s.pass || '') ||
     String(keyPath || '') !== String(s.keyPath || '') ||
-    !!connectProxy !== !!s.proxy;
+    !!connectProxy !== !!s.proxy ||
+    JSON.stringify(normalizeJump(connectJump)) !== JSON.stringify(normalizeJump(s.jump));
   markSaveButton(el.btnSaveSession, dirty);
 }
 function requestSessionIme(mode){
@@ -2037,6 +2059,12 @@ function activateSession(s){
   hideTermCopyFab();
   closeTermFind();
   closeSerialTimedPop();
+  closeSerialTopMenus();
+  if (el.serialLinePop) el.serialLinePop.hidden = true;
+  const serialProtoPopEl = document.getElementById('serialProtoPop');
+  if (serialProtoPopEl) serialProtoPopEl.hidden = true;
+  if (el.serialHostMenu) el.serialHostMenu.hidden = true;
+  if (el.serialHostCombo) el.serialHostCombo.classList.remove('open', 'active');
   const isSerial = s.kind === 'serial';
   const isAdb = s.kind === 'adb';
   const isAdbWorkspace = isAdb && s.adbView === 'workspace';
@@ -2057,6 +2085,8 @@ function activateSession(s){
   }
   active = s;
   updateSessionFingerprint(s);
+  try { syncUpdateButton(); } catch(e){}
+  try { updateSerialLineUI(s); updateSerialProtoUI(s); } catch(e){}
    
   setTimeout(()=>{ if (active === s) requestSessionIme('en'); }, 90);
   closeSerialHostMenu();
@@ -2176,19 +2206,20 @@ function activateSession(s){
     updateSerialBar(serialObj);
     updateSerialPaneUI(serialObj);
     refreshSerialLeft(serialObj);
-    setTimeout(()=>{ if (safeFit(serialObj)){ try { serialObj.term.focus(); } catch(e){} } }, 60);
+    setTimeout(()=>{ if (safeFit(serialObj)){ try { serialObj.term.focus(); } catch(e){} } termFollowLatest(serialObj, true); }, 60);
   } else if (isSerial){
     updateSerialBar(s);
     refreshSerialLeft(s);
-    setTimeout(()=>{ if (safeFit(s)){ try { s.term.focus(); } catch(e){} } }, 60);
+    setTimeout(()=>{ if (safeFit(s)){ try { s.term.focus(); } catch(e){} } termFollowLatest(s, true); }, 60);
   } else if (isAdb){
     setTimeout(()=>{
       if (active !== s) return;
       if (safeFit(s)){ try { s.term.focus(); } catch(e){} }
+      termFollowLatest(s, true);
       requestSessionIme('en');
     }, 60);
   } else {
-    setTimeout(()=>{ safeFit(s); }, 60);
+    setTimeout(()=>{ safeFit(s); if (active === s) termFollowLatest(s, true); }, 60);
   }
 }
 
@@ -2758,10 +2789,79 @@ function toast(msg, kind){
   d.className = 'toast' + (kind ? ' ' + kind : '');
   d.textContent = msg;
   el.toastWrap.appendChild(d);
-  setTimeout(()=>{ d.style.opacity = '0'; d.style.transition = 'opacity .2s'; setTimeout(()=>d.remove(), 200); }, kind === 'err' ? 3000 : 2000);
+  setTimeout(()=>{ d.style.opacity = '0'; d.style.transition = 'opacity .2s'; setTimeout(()=>d.remove(), 200); }, kind === 'err' ? 3000 : (kind === 'warn' ? 5000 : 2000));
 }
 
  
+let olTipEl = null, olTipAnchor = null;
+function ensureOlTip(){
+  if (olTipEl && olTipEl.isConnected) return olTipEl;
+  olTipEl = document.getElementById('olTip');
+  if (!olTipEl){
+    olTipEl = document.createElement('div');
+    olTipEl.id = 'olTip';
+    olTipEl.className = 'ol-tip';
+    olTipEl.setAttribute('role', 'tooltip');
+    document.body.appendChild(olTipEl);
+  }
+  return olTipEl;
+}
+function setOlTip(target, text){
+  if (!target) return;
+  if (target.hasAttribute('title')) target.removeAttribute('title');
+  if (text == null || text === '') target.removeAttribute('data-tip');
+  else target.setAttribute('data-tip', String(text));
+}
+function hideOlTip(){
+  olTipAnchor = null;
+  if (olTipEl) olTipEl.classList.remove('show');
+}
+function placeOlTip(anchor){
+  const text = anchor && anchor.getAttribute ? (anchor.getAttribute('data-tip') || '') : '';
+  if (!text){ hideOlTip(); return; }
+  const tip = ensureOlTip();
+  olTipAnchor = anchor;
+  tip.textContent = text;
+  tip.classList.add('show');
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+  const r = anchor.getBoundingClientRect();
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const pad = 8, gap = 8;
+  let left = r.left;
+  if (left + tw > vw - pad) left = vw - pad - tw;
+  if (left < pad) left = pad;
+  let top = r.top - th - gap;
+  if (top < pad){
+    const below = r.bottom + gap;
+    top = (below + th <= vh - pad) ? below : Math.max(pad, vh - pad - th);
+  }
+  tip.style.left = Math.round(left) + 'px';
+  tip.style.top = Math.round(top) + 'px';
+}
+document.addEventListener('mouseover', (e)=>{
+  const anchor = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (anchor){
+    if (anchor !== olTipAnchor) placeOlTip(anchor);
+  } else if (olTipAnchor && !olTipAnchor.contains(e.target)){
+    hideOlTip();
+  }
+});
+document.addEventListener('mouseout', (e)=>{
+  if (!olTipAnchor) return;
+  const to = e.relatedTarget;
+  if (!to || !olTipAnchor.contains(to)) hideOlTip();
+});
+document.addEventListener('focusin', (e)=>{
+  const anchor = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (anchor && e.target.matches && e.target.matches(':focus-visible')) placeOlTip(anchor);
+});
+document.addEventListener('focusout', ()=>{ if (olTipAnchor) hideOlTip(); });
+window.addEventListener('scroll', ()=>{ if (olTipAnchor) hideOlTip(); }, true);
+window.addEventListener('resize', ()=>{ if (olTipAnchor) hideOlTip(); });
+document.addEventListener('pointerdown', ()=>{ if (olTipAnchor) hideOlTip(); }, true);
+
 const POPUP_FADE_MS = 160;
 function popIsOpen(node){
   return !!node && !node.hidden && !node.classList.contains('pop-out');
@@ -3200,6 +3300,599 @@ Object.assign(EN_UI, {
 if (window.ONLYLINK_ADB_I18N && window.ONLYLINK_ADB_I18N.en){
   Object.assign(EN_UI, window.ONLYLINK_ADB_I18N.en);
 }
+Object.assign(EN_UI, {
+  '无':'None','奇':'Odd','偶':'Even','无行尾':'No line ending','不限速':'Unlimited','限速':'Speed limit','SFTP 传输限速':'SFTP speed limit',
+  'SFTP 传输限速（同时对上传与下载生效）':'SFTP speed limit (applies to both upload and download)',
+  '转发':'Forward','跳板':'Jump host','线路':'Lines','线路控制':'Line control','发送 Break':'Send Break',
+  'DTR / RTS 默认输出高电平，Break 会拉低 TX 约 200ms；信号灯随串口实时刷新。':'DTR / RTS output high by default; Break pulls TX low for about 200 ms. Signal lamps update in real time with the serial port.',
+  'DTR / RTS / Break 与信号线状态':'DTR / RTS / Break and signal line status','发送约 200ms 的 Break 信号':'Send an approximately 200 ms Break signal',
+  '协议':'Protocol','串口协议':'Serial protocol','模式':'Mode','从站':'Slave','功能':'Function','地址':'Address','数量':'Quantity','超时 ms':'Timeout (ms)','写入数值':'Value to write',
+  'XMODEM 发送':'XMODEM send','XMODEM 接收':'XMODEM receive','YMODEM 发送':'YMODEM send','YMODEM 接收':'YMODEM receive',
+  '03 读保持寄存器':'03 Read holding registers','04 读输入寄存器':'04 Read input registers','01 读线圈':'01 Read coils','02 读离散输入':'02 Read discrete inputs',
+  '06 写单个寄存器':'06 Write single register','16 写多个寄存器':'16 Write multiple registers',
+  '多口':'Ports','多串口监控':'Multi-port serial monitor','暂停':'Pause','同步':'Sync','多会话同步输入':'Multi-session sync input','清空目标':'Clear targets',
+  '触发':'Triggers','终端输出触发器':'Terminal output triggers','会话输出中出现匹配内容时自动发送指定文本；每条规则有 1 秒防重复触发间隔。':'Automatically sends text when a session output matches; each rule has a 1-second cooldown.',
+  '适用会话':'Applies to','全部会话':'All sessions','串口':'Serial','匹配文本':'Match text','正则':'Regex','自动发送':'Auto-send','回车':'Enter','添加':'Add',
+  '工作流':'Workflow','图形化批量工作流':'Visual batch workflow','串口 COM':'Serial COM',
+  'SSH 分区：只向选中的 SSH 终端会话发送命令，与串口、ADB 工作流互不混用。':'SSH section: sends commands only to selected SSH sessions; kept separate from serial and ADB workflows.',
+  '目标会话':'Target sessions','执行步骤':'Steps','＋ 添加步骤':'＋ Add step','装 APK':'Install APK','改分辨率':'Set resolution','导出日志':'Export log',
+  '编辑命令脚本':'Edit command script','支持多行脚本；执行时逐行发送，空行自动忽略。':'Supports multi-line scripts; sent line by line with blank lines ignored.',
+  '＋ 新建脚本':'＋ New script','新建脚本':'New script','脚本内容（Shell）':'Script (Shell)','留空则采用默认的脚本名称':'Leave blank for the default script name',
+  '预设脚本':'Preset scripts','预设命令':'Preset commands','还没有预设，点右上角「＋ 添加」创建命令或脚本':'No presets yet. Click “＋ Add” in the top-right to create a command or script.',
+  '批量':'Batch','内容':'Content','排序':'Sort','打开预设脚本管理':'Open preset script manager',
+  'ADB 批量任务':'ADB batch task','多设备批量任务':'Batch tasks for multiple devices','批量任务':'Batch tasks','在线设备':'Online devices','0 台':'0 devices','任务类型':'Task type',
+  '执行 Shell 命令':'Run shell command','安装 APK':'Install APK','卸载应用':'Uninstall app','推送文件':'Push file','截图到电脑':'Screenshot to PC','录屏到电脑':'Screen record to PC',
+  'APK 文件':'APK file','本地文件':'Local file','录制时长（秒）':'Recording duration (seconds)','开始执行':'Run',
+  'SSH 端口转发':'SSH port forwarding','SSH 本地端口转发':'SSH local port forwarding',
+  '将本机 127.0.0.1:本地端口 的流量通过当前 SSH 连接转发到目标主机端口（等效 ssh -L）。':'Forward traffic from local 127.0.0.1:local-port through the current SSH connection to the target host port (equivalent to ssh -L).',
+  '转发方式':'Forwarding mode','本地转发（-L）':'Local forward (-L)','远程转发（-R）':'Remote forward (-R)','动态 SOCKS5（-D）':'Dynamic SOCKS5 (-D)',
+  '本地端口':'Local port','目标主机':'Target host','目标端口':'Target port','远程监听地址':'Remote bind address','远程监听端口':'Remote bind port',
+  '本机目标主机':'Local target host','本机目标端口':'Local target port','本地 SOCKS5 端口':'Local SOCKS5 port','暂无转发规则':'No forwarding rules','开始转发':'Start forwarding',
+  'SSH 跳板机':'SSH jump host','SSH 跳板机（ProxyJump）':'SSH jump host (ProxyJump)',
+  '先登录跳板机，再通过跳板机转发连接到目标主机（等效 ssh -J）。修改后重新连接生效。':'Log in to the jump host first, then forward through it to the target host (equivalent to ssh -J). Reconnect to apply changes.',
+  '跳板主机':'Jump host','清除':'Clear','保存并应用':'Save & apply',
+  '完整 ADB 操作：Shell 命令 / 应用禁用启用与卸载安装 / APK 签名与生成密钥 / 应用数据备份恢复 / 文件管理 / 进程管理 / 输入 / 截图 / 重启 / 分区备份与还原 / 投屏 / 录屏':'Full ADB operations: shell commands, app disable/enable/install/uninstall, APK signing and key generation, app data backup/restore, files, processes, input, screenshots, reboot, partition backup/restore, screen mirroring, screen recording',
+  '认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。POST /api/adb/exec 为同步完整 ADB 操作，需 ADB「查看信息」，并按操作需要对应的 ADB 操作权限（Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏）；连接与断开需要「连接设备 / 断开连接」。分区还原、应用数据备份与恢复归「分区备份 / 还原」权限；APK 签名与生成密钥归「应用管理」权限（本机操作，无需设备在线）。响应不含已保存凭据。':'Auth: X-Api-Token header or ?token=. Actions run asynchronously; results stay in recent. POST /api/adb/exec runs full ADB operations synchronously and requires ADB View info plus the matching ADB operation permission (Shell commands / App management / File management / Process management / Key input / Screenshot / Reboot / Partition backup / Screen control / Screen recording); connect and disconnect require Connect device / Disconnect. Partition restore and app data backup/restore use Partition backup / restore; APK signing and key generation use App management (local operations, no device required). Responses never expose stored credentials.',
+  'MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口 / ADB 控制、完整 ADB 操作（Shell / 应用 / APK 签名与密钥 / 应用数据备份恢复 / 文件 / 截图 / 重启 / 分区还原 / 投屏 / 录屏等）、会话管理与密码重置。':'MCP shares the REST token. Tools cover state, terminal, SSH / serial / ADB control, full ADB operations (shell, apps, APK signing and keys, app data backup/restore, files, screenshots, reboot, partition restore, screen mirroring, recording, etc.), session management, and password reset.',
+  '分区备份 / 还原':'Partition backup / restore',
+  '点击右侧输入框后按下新的组合键即可修改；':'Click the input on the right and press a new combination; ',
+  '取消，':'Esc to cancel, ','恢复该项默认。快捷键需包含':'Backspace to restore the default. Shortcuts require','或为':'or',
+  '修改后立即生效并保存在本机':'Changes apply immediately and are stored locally',
+  '串口会话里的「快捷」按钮：单击发送第一条，长按回到本页。命令支持':'The Quick button in serial sessions sends the first command on click and returns here on long-press. Commands support','这类写法。':' syntax.',
+  '当前版本':'Current version','测试人员':'Tester','项目地址':'Project','版本更新':'Check for updates',
+  '下载完成，请重启更新':'Download complete. Restart to update.','立即下载':'Download now',
+  '隐藏离线设备':'Hide offline devices','当前目录跟随左侧目录（已开启）':'Follow the selected tree directory (enabled)',
+  '查看本机所有串口与已打开会话':'View all local serial ports and open sessions','暂停终端显示（串口仍在后台接收）':'Pause terminal display (serial data is still received in the background)',
+  '打开 COM14 串口':'Open COM14 serial port','打开 COM1 串口':'Open COM1 serial port','串口在线':'Serial online',
+  '例如 8080':'e.g. 8080','默认 127.0.0.1':'Default 127.0.0.1','例如 80':'e.g. 80','例如 9000':'e.g. 9000','例如 22':'e.g. 22','例如 1080':'e.g. 1080',
+  '例如 getprop ro.product.model':'e.g. getprop ro.product.model','APK 文件路径':'APK file path','例如 com.example.app':'e.g. com.example.app',
+  '本地文件路径':'Local file path','例如 /sdcard/Download/':'e.g. /sdcard/Download/',
+  '留空保存到 文档\\ONLYLINK\\adb-screenshots':'Leave blank to save to Documents\\ONLYLINK\\adb-screenshots',
+  '默认 5 秒，最长 180 秒':'Default 5 s, max 180 s','留空保存到 视频\\ONLYLINK':'Leave blank to save to Videos\\ONLYLINK',
+  '跳板机 IP 或 域名':'Jump host IP or domain','跳板机端口':'Jump host port','跳板机私钥路径（可选）':'Jump host key path (optional)',
+  '例如 登录提示':'e.g. Login prompt','要监听的输出内容':'Output text to match','匹配后发送的内容':'Text to send on match','工作流分区':'Workflow section',
+  '选择或输入本地文件':'Choose or enter a local file','留空保存到下载目录':'Leave blank to save to the Downloads folder','单值或逗号分隔，如 100,200':'Single value or comma-separated, e.g. 100,200'
+});
+Object.assign(EN_UI, {
+  "隐藏密码": "Hide password",
+  "查看已保存的会话密码": "View saved session passwords",
+  "修改仓库密码": "Change vault password",
+  "验证仓库密码": "Verify vault password",
+  "当前密码": "Current password",
+  "保存新密码": "Save new password",
+  "验证": "Verify",
+  "请输入新的仓库密码": "Enter a new vault password",
+  "仓库密码至少需要": "Vault password must be at least",
+  "位": "characters",
+  "两次输入的新密码不一致": "New passwords do not match",
+  "请输入当前仓库密码": "Enter the current vault password",
+  "当前仓库密码不正确": "Current vault password is incorrect",
+  "仓库密码已设定": "Vault password set",
+  "仓库密码已修改": "Vault password changed",
+  "仓库密码保存失败：": "Failed to save vault password: ",
+  "未知错误": "Unknown error",
+  "修改后请使用新密码验证。": "Use the new password to verify after changing.",
+  "上次导入": "Last import",
+  "上次导出": "Last export",
+  "条": " items",
+  "文件：": "File: ",
+  "。输入这份备份导出时使用的密码；新版备份沿用仓库密码，旧备份使用当时的备份密码。": ". Enter the password used when this backup was exported; new backups use the vault password, while older backups use the backup password set at the time.",
+  "输入这份备份的密码": "Enter the backup password",
+  "请先验证仓库密码再导出": "Verify the vault password before exporting",
+  "加密备份已导出：": "Encrypted backup exported: ",
+  "导出失败：": "Export failed: ",
+  "SSH LINK 加密备份": "SSH LINK encrypted backup",
+  "请输入备份密码": "Enter the backup password",
+  "备份密码至少需要": "Backup password must be at least",
+  "两次输入的备份密码不一致": "Backup passwords do not match",
+  "请先选择要导入的备份文件": "Select a backup file to import first",
+  "导出中…": "Exporting…",
+  "解密中…": "Decrypting…",
+  "将用备份覆盖本机当前的会话、配置和设置。": "This will overwrite the current local sessions, configuration, and settings with the backup.",
+  "备份时间：": "Backup time: ",
+  "条 · 串口": " · serial ",
+  "条。仓库密码不会被覆盖。": "). The vault password will not be overwritten.",
+  "覆盖并导入": "Overwrite and import",
+  "备份已导入，正在刷新界面…": "Backup imported. Refreshing…",
+  "导入失败：": "Import failed: ",
+  "数据格式错误": "Invalid data format",
+  "备份密码错误，或文件已损坏": "Wrong backup password or corrupted file",
+  "不是有效的 SSH LINK 加密备份": "Not a valid SSH LINK encrypted backup",
+  "操作失败：": "Operation failed: ",
+  "备份文件过大，无法导入": "Backup file is too large to import",
+  "读取备份文件失败": "Failed to read backup file",
+  "同时最多 8 个会话": "Up to 8 sessions at once",
+  "› 正在连接 ADB Shell ·": "› Connecting to ADB Shell ·",
+  "[ADB Shell 已退出]": "[ADB Shell exited]",
+  "ADB Shell 连接已断开": "ADB Shell disconnected",
+  "ADB Shell 连接已断开，点击右上角「连接」重新连接。": "ADB Shell disconnected. Click Connect in the top-right corner to reconnect.",
+  "[已断开 ADB Shell]": "[ADB Shell disconnected]",
+  "ADB 设备 ·": "ADB device ·",
+  "· 双击复制会话": "· Double-click to duplicate session",
+  "断开当前 ADB 设备": "Disconnect current ADB device",
+  "断开当前 ADB Shell": "Disconnect current ADB Shell",
+  "正在连接当前 ADB 设备": "Connecting to current ADB device",
+  "正在连接当前 ADB Shell": "Connecting to current ADB Shell",
+  "重新连接当前 ADB 设备": "Reconnect current ADB device",
+  "重新连接当前 ADB Shell": "Reconnect current ADB Shell",
+  "ADB 设备已离线": "ADB device offline",
+  "ADB 设备已离线，点击右上角「连接」重新连接。": "ADB device offline. Click Connect in the top-right corner to reconnect.",
+  "设备未授权": "Device unauthorized",
+  "正在重新连接": "Reconnecting",
+  "已重新连接": "Reconnected",
+  "设备离线，无法连接": "Device offline; cannot connect",
+  "断开 ADB 会话": "Disconnect ADB session",
+  "确定断开": "Disconnect",
+  "当前设备": "current device",
+  "并关闭当前 ADB 设备会话？": " and close the current ADB device session?",
+  "确定执行「": "Run “",
+  "设备将通过系统电源服务正常关机。": "The device will shut down normally via the system power service.",
+  "设备会立即断开 ADB 连接并": "The device will immediately disconnect ADB and ",
+  "关机。": "shut down.",
+  "重启。": "reboot.",
+  "指令已发送": "Command sent",
+  "执行失败": "Execution failed",
+  "请通过 ADB Shell 标签执行终端命令": "Run terminal commands in the ADB Shell tab",
+  "输入命令，Enter 发送到 ADB Shell": "Enter a command; press Enter to send to ADB Shell",
+  "会话已关闭": "Session closed",
+  "会话未连接，无法粘贴": "Session is not connected; cannot paste",
+  "粘贴失败": "Paste failed",
+  "剪贴板为空或不是文本": "Clipboard is empty or not text",
+  "当前会话没有可复制内容": "Nothing to copy in this session",
+  "请先选中要复制的内容": "Select the content to copy first",
+  "复制选中": "Copy selection",
+  "复制全部": "Copy all",
+  "小時": " hours",
+  "小时": " hours",
+  "天": "d ",
+  "分": "m",
+  "URL 与连接地址": "URLs and connection addresses",
+  "邮箱地址": "Email addresses",
+  "分布式跟踪 ID": "Distributed trace IDs",
+  "摘要与指纹": "Digests and fingerprints",
+  "Git 提交 ID": "Git commit IDs",
+  "MAC 地址": "MAC addresses",
+  "IPv6 地址": "IPv6 addresses",
+  "本地与监听地址": "Local and listen addresses",
+  "IPv4 与 CIDR": "IPv4 and CIDR",
+  "HTTP 5xx 服务端错误": "HTTP 5xx server errors",
+  "HTTP 4xx 客户端错误": "HTTP 4xx client errors",
+  "HTTP 2xx 成功": "HTTP 2xx success",
+  "HTTP 3xx 重定向": "HTTP 3xx redirects",
+  "HTTP 1xx 临时响应": "HTTP 1xx informational responses",
+  "堆栈源码位置": "Stack source locations",
+  "构建与容器配置": "Build and container configs",
+  "服务单元名": "Service unit names",
+  "内核与设备名": "Kernel and device names",
+  "Git 分支引用": "Git branch references",
+  "吞吐速率": "Throughput rates",
+  "退出码失败": "Non-zero exit codes",
+  "退出码成功": "Zero exit codes",
+  "SQL 事务完成": "SQL commits",
+  "SQL 事务回滚": "SQL rollbacks",
+  "缓存命中": "Cache hits",
+  "缓存未命中": "Cache misses",
+  "资源指标字段": "Resource metric fields",
+  "Kubernetes 对象字段": "Kubernetes object fields",
+  "证书有效期字段": "Certificate validity fields",
+  "对象检测关键字段": "Object detection key fields",
+  "容器与 Kubernetes 故障": "Container and Kubernetes failures",
+  "容器与任务等待状态": "Container and job wait states",
+  "资源与存储故障": "Resource and storage failures",
+  "认证与证书异常": "Authentication and certificate errors",
+  "数据库异常": "Database errors",
+  "系统严重故障": "Critical system failures",
+  "严重错误与失败": "Severe errors and failures",
+  "异常退出与不可用": "Abnormal exits and unavailable states",
+  "警告与重试": "Warnings and retries",
+  "正常运行与完成": "Normal operation and completion",
+  "肯定状态": "Affirmative states",
+  "否定状态": "Negative states",
+  "日志 INFO": "Log INFO",
+  "日志 NOTICE": "Log NOTICE",
+  "日志 DEBUG": "Log DEBUG",
+  "日志 TRACE": "Log TRACE",
+  "文件权限": "File permissions",
+  "Unix 完整路径": "Unix full paths",
+  "Windows 与 UNC 路径": "Windows and UNC paths",
+  "常见配置与源码文件": "Common config and source files",
+  "隐藏配置文件": "Hidden config files",
+  "归档与安装包": "Archives and packages",
+  "语义版本": "Semantic versions",
+  "网络设备接口": "Network device interfaces",
+  "Linux 网络接口": "Linux network interfaces",
+  "端口标记": "Port markers",
+  "传输耗时": "Transfer durations",
+  "容量与内存": "Capacity and memory",
+  "百分比": "Percentages",
+  "进程与线程 ID": "Process and thread IDs",
+  "进程信号": "Process signals",
+  "HTTP 请求方法": "HTTP request methods",
+  "SSH 与网络命令": "SSH and network commands",
+  "系统管理命令": "System administration commands",
+  "Git 命令": "Git commands",
+  "Docker 与 Kubernetes 命令": "Docker and Kubernetes commands",
+  "软件包管理命令": "Package management commands",
+  "数据库客户端": "Database clients",
+  "进程与性能诊断命令": "Process and performance diagnostics",
+  "文件与磁盘命令": "File and disk commands",
+  "归档与校验命令": "Archive and checksum commands",
+  "构建与测试命令": "Build and test commands",
+  "云与基础设施命令": "Cloud and infrastructure commands",
+  "会话与后台命令": "Session and background commands",
+  "防火墙与安全命令": "Firewall and security commands",
+  "DNS 记录类型": "DNS record types",
+  "TCP 连接状态": "TCP connection states",
+  "网络协议": "Network protocols",
+  "文件变更提示": "File change indicators",
+  "错误|失败|异常|拒绝访问|权限不足|连接超时|无法连接|磁盘已满|内存不足|认证失败": "Errors and failures in Chinese logs",
+  "中文错误状态": "Chinese error states",
+  "警告|告警|重试|已弃用|即将过期|等待中|降级|限流": "Warnings and retries in Chinese logs",
+  "中文警告状态": "Chinese warning states",
+  "成功|已完成|已连接|运行中|已启动|验证通过|健康检查通过": "Success states in Chinese logs",
+  "中文成功状态": "Chinese success states",
+  "布尔开关": "Boolean switches",
+  "连接已断开": "Connection lost",
+  "串口连接已断开": "Serial connection lost",
+  "内核连接断开": "Kernel connection lost",
+  "已中断": "Interrupted",
+  "SSH 广播": "SSH broadcast",
+  "（空消息）": "(empty message)",
+  "正在握手": "Handshaking",
+  "已自动重连": "Reconnected automatically",
+  "端口转发失败": "Port forwarding failed",
+  "端口转发已启动": "Port forwarding started",
+  "已保存到": "Saved to ",
+  "正在打开": "Opening",
+  "打开失败": "Failed to open",
+  "加密：": "Encryption: ",
+  "⚠ 与上次记录的主机指纹不一致，可能存在中间人攻击": "⚠ Host fingerprint differs from the previous record; possible man-in-the-middle attack",
+  "点击复制完整指纹": "Click to copy full fingerprint",
+  "主机指纹已变化：": "Host fingerprint changed: ",
+  "，可能存在中间人攻击，请核对后再操作": ". Possible man-in-the-middle attack; verify before continuing",
+  "重新打开串口": "Reopen serial port",
+  "打开串口": "Open serial port",
+  "继续": "Continue",
+  "继续显示并回放缓存输出": "Continue showing and replay buffered output",
+  "请先选择串口会话": "Select a serial session first",
+  "请先连接串口": "Connect the serial port first",
+  "已暂停终端显示，串口仍在后台接收": "Terminal display paused; serial data is still received in the background",
+  "已继续显示串口输出": "Resumed serial output display",
+  "串口未连接": "Serial port not connected",
+  "已连接，关闭开关会断开串口": "Connected; turning this off disconnects the serial port",
+  "正在打开串口…": "Opening serial port…",
+  "打开失败，可关闭再打开重试": "Failed to open; turn off and on again to retry",
+  "已断开，打开开关后连接串口": "Disconnected; turn on to connect the serial port",
+  "点击复制完整路径：": "Click to copy full path: ",
+  "尚未生成日志文件": "No log file generated yet",
+  "输入 HEX 字节，如 01 03 00 00": "Enter HEX bytes, e.g. 01 03 00 00",
+  "正在打开串口": "Opening serial port",
+  "● 串口已打开": "● Serial port opened",
+  "● 串口已自动重新连接，继续接收输出": "● Serial port reconnected automatically; receiving output",
+  "串口已自动重连": "Serial port reconnected automatically",
+  "串口打开失败": "Failed to open serial port",
+  "· 等待串口上线后自动重连…": "· Waiting for the serial port to reconnect…",
+  "串口已关闭": "Serial port closed",
+  "请先打开串口": "Open the serial port first",
+  "串口连接未就绪": "Serial connection not ready",
+  "HEX 字节个数必须为偶数": "HEX byte count must be even",
+  "运行中 ·": "Running ·",
+  "周期发送运行中，点击暂停": "Periodic send running; click to pause",
+  "周期发送已停止": "Periodic send stopped",
+  "请先打开一个串口会话": "Open a serial session first",
+  "串口尚未连接": "Serial port not connected yet",
+  "间隔需在 50ms 到 3600000ms 之间": "Interval must be between 50 ms and 3600000 ms",
+  "请输入要循环发送的内容": "Enter the content to send repeatedly",
+  "周期发送已开始（": "Periodic send started (",
+  "运行中": "Running",
+  "已传输": "Transferred ",
+  "块": " blocks",
+  "已接收": "Received ",
+  "个文件": " files",
+  "请求:": "Request: ",
+  "协议传输完成": "Protocol transfer complete",
+  "文件:": "File: ",
+  "大小:": "Size: ",
+  "字节)": " bytes)",
+  "块数:": "Blocks: ",
+  "目录:": "Directory: ",
+  "数量:": "Quantity: ",
+  "响应:": "Response: ",
+  "寄存器:": "Register: ",
+  "位:": "Bits: ",
+  "值:": "Value: ",
+  "写入:": "Write: ",
+  "已取消协议操作": "Protocol operation canceled",
+  "协议操作失败": "Protocol operation failed",
+  "请先打开串口会话": "Open a serial session first",
+  "请选择要发送的文件": "Select a file to send",
+  "正在执行": "Running",
+  "串口设备": "Serial device",
+  "已关闭": "Closed",
+  "未打开": "Not open",
+  "个 · 已打开会话": " · open sessions",
+  "个": " ",
+  "\\r · 老式 Mac": "CR · Old Mac",
+  "等待串口上线后自动重连…": "Waiting for the serial port to reconnect…",
+  "· 日志目录": "· Log folder",
+  "串口扫描失败，可在串口设置中手动输入。": "Serial scan failed; enter the port manually in serial settings.",
+  "无校验": "No parity",
+  "奇校验": "Odd parity",
+  "偶校验": "Even parity",
+  "Mark 校验": "Mark parity",
+  "Space 校验": "Space parity",
+  "不启用流控": "No flow control",
+  "硬件 RTS/CTS 握手": "Hardware RTS/CTS handshake",
+  "软件 XON/XOFF 握手": "Software XON/XOFF handshake",
+  "Unicode 通用": "Unicode",
+  "纯英文": "ASCII",
+  "西欧字符": "Western European",
+  "自定义编码": "Custom encoding",
+  "不追加": "None",
+  "在当前标签打开串口": "Open serial in the current tab",
+  "应用并重连": "Apply and reconnect",
+  "发现": "Found",
+  "个串口：": " serial ports:",
+  "未发现串口；请检查设备连接，或手动输入 COM 端口": "No serial ports found; check the device connection or enter a COM port manually",
+  "串口扫描失败，可手动输入 COM 端口": "Serial scan failed; enter a COM port manually",
+  "串口名称应类似 COM3": "Serial port name should look like COM3",
+  "波特率无效": "Invalid baud rate",
+  "请先打开一个 SSH 会话，串口会直接显示在当前标签内": "Open an SSH session first; the serial port will open directly in the current tab",
+  "— 串口已关闭 —": "— Serial port closed —",
+  "正在重新打开串口": "Reopening serial port",
+  "8 数据位 · 无校验 · 1 停止位": "8 data bits · no parity · 1 stop bit",
+  "8 数据位 · 无校验 · 2 停止位": "8 data bits · no parity · 2 stop bits",
+  "8 数据位 · 偶校验 · 1 停止位": "8 data bits · even parity · 1 stop bit",
+  "8 数据位 · 奇校验 · 1 停止位": "8 data bits · odd parity · 1 stop bit",
+  "7 数据位 · 偶校验 · 1 停止位": "7 data bits · even parity · 1 stop bit",
+  "7 数据位 · 奇校验 · 1 停止位": "7 data bits · odd parity · 1 stop bit",
+  "7 数据位 · 无校验 · 1 停止位": "7 data bits · no parity · 1 stop bit",
+  "8 数据位 · Mark 校验 · 1 停止位": "8 data bits · mark parity · 1 stop bit",
+  "8 数据位 · Space 校验 · 1 停止位": "8 data bits · space parity · 1 stop bit",
+  "不追加任何字符": "Append nothing",
+  "当前手动值": "Current manual value",
+  "正在按新参数重连": "Reconnecting with new settings",
+  "波特率需为 1–10000000": "Baud rate must be 1–10000000",
+  "数据格式示例：8N1、8E1、7O1": "Examples: 8N1, 8E1, 7O1",
+  "行尾可填 CRLF、LF、CR 或“无行尾”": "Line ending can be CRLF, LF, CR, or “None”",
+  "检测到": "Detected ",
+  "，正在自动重连": ", reconnecting automatically",
+  "● 检测到": "● Detected ",
+  "，正在自动重连…": ", reconnecting automatically…",
+  "打开日志目录失败": "Failed to open log folder",
+  "3 秒后自动重新连接 ...": "Reconnecting in 3 seconds ...",
+  "正在重连 ...": "Reconnecting ...",
+  "会话已结束": "Session ended",
+  "按任意键重新连接": "Press any key to reconnect",
+  "自动重连失败：代理配置不完整": "Auto-reconnect failed: proxy configuration incomplete",
+  "重新连接失败：代理配置不完整": "Reconnect failed: proxy configuration incomplete",
+  "正在建立新的 SSH 连接": "Establishing a new SSH connection",
+  "连接已断开：主机端口不可达": "Disconnected: host port unreachable",
+  "连接无响应，正在自动重连": "No response; reconnecting automatically",
+  "SSH 往返延迟": "SSH round-trip latency",
+  "断开当前会话": "Disconnect current session",
+  "正在连接，点击可取消": "Connecting; click to cancel",
+  "只有已连接的会话可以复制": "Only connected sessions can be duplicated",
+  "请填写主机地址": "Enter a host address",
+  "代理配置不完整，请先在「设置 → 代理」中填写服务器和端口": "Proxy configuration incomplete; enter server and port in Settings → Proxy first",
+  "会话已断开": "Session disconnected",
+  "── 已断开 · 标签已保留 ──": "── Disconnected · tab kept ──",
+  "开始连接": "Start connection",
+  "连接成功": "Connected",
+  "错误信息已复制": "Error message copied",
+  "已选择私钥：": "Key selected: ",
+  "启动中": "Starting",
+  "停止中": "Stopping",
+  "远程": "Remote",
+  "在远程主机监听端口，把连入的流量转发回本机目标端口（等效 ssh -R）。": "Listen on the remote host and forward incoming traffic to the local target port (equivalent to ssh -R).",
+  "在本机监听 SOCKS5 代理端口，所有流量经当前 SSH 连接动态转发（等效 ssh -D）。": "Listen for a local SOCKS5 proxy and forward all traffic through the current SSH connection (equivalent to ssh -D).",
+  "当前没有 SSH 会话": "No SSH session active",
+  "请先连接 SSH 后再设置端口转发": "Connect SSH before setting up port forwarding",
+  "SSH 会话未连接": "SSH session not connected",
+  "请输入有效的远程监听端口": "Enter a valid remote bind port",
+  "请输入有效的本机目标端口": "Enter a valid local target port",
+  "请输入有效的 SOCKS5 端口": "Enter a valid SOCKS5 port",
+  "请输入有效的本地端口": "Enter a valid local port",
+  "请输入有效的目标端口": "Enter a valid target port",
+  "正在启动…": "Starting…",
+  "正在停止…": "Stopping…",
+  "未命名脚本": "Untitled script",
+  "脚本": "Script",
+  "编辑脚本": "Edit script",
+  "请填写脚本内容": "Enter script content",
+  "脚本已保存": "Script saved",
+  "脚本不存在": "Script not found",
+  "请先连接 SSH 会话": "Connect an SSH session first",
+  "已执行：": "Executed: ",
+  "VPS 在线 ·": "VPS online ·",
+  "VPS 离线 ·": "VPS offline ·",
+  "正在检测串口状态": "Checking serial status",
+  "串口在线 ·": "Serial online ·",
+  "串口离线 ·": "Serial offline ·",
+  "（本机未检测到该端口）": " (port not detected locally)",
+  "显示离线设备": "Show offline devices",
+  "· 按住拖动可调整排序": "· Hold and drag to reorder",
+  "历史会话": "Session history",
+  "当前没有可保存的会话": "No session available to save",
+  "端口应为 1–65535": "Port must be 1–65535",
+  "保存失败：会话信息不完整": "Save failed: incomplete session information",
+  "会话卡片已更新": "Session card updated",
+  "只会移除本机保存的会话记录，不会影响服务器上的任何数据。": "Only the locally saved session record is removed; no data on the server is affected.",
+  "会话已删除": "Session deleted",
+  "清空历史会话": "Clear session history",
+  "清空后需重新添加会话和登录信息，此操作不可恢复。": "You will need to add sessions and login details again; this cannot be undone.",
+  "历史会话已清空": "Session history cleared",
+  "已用私钥，输入密码可切换": "Using private key; enter a password to switch",
+  "串口配置已保存": "Serial configuration saved",
+  "IP 或域名，编辑会话时可以直接修改": "IP or domain; editable when editing the session",
+  "当前会话不支持串口": "The current session does not support serial",
+  "当前没有可复制的主机指纹": "No host fingerprint to copy",
+  "主机指纹已复制": "Host fingerprint copied",
+  "Ctrl+C 中断": "Ctrl+C interrupt",
+  "Ctrl+Z 挂起": "Ctrl+Z suspend",
+  "还没有预设命令，长按进入预设命令设置": "No preset commands yet; long-press to manage presets",
+  "单击发送：": "Click to send: ",
+  "长按进入预设命令设置": "Long-press to manage preset commands",
+  "还没有预设命令，点下方「添加」": "No preset commands yet; click Add below",
+  "按住拖动调整顺序": "Hold and drag to reorder",
+  "如 ^C 或 \\x03": "e.g. ^C or \\x03",
+  "上移": "Move up",
+  "下移": "Move down",
+  "预设命令已保存": "Preset command saved",
+  "还没有生成日志文件": "No log file generated yet",
+  "选择日志目录失败": "Failed to select log folder",
+  "已清空串口日志并清屏": "Serial log cleared and screen cleared",
+  "串口未打开，已清屏；日志文件未改动": "Serial port not open; screen cleared, log file unchanged",
+  "扫描完成，发现": "Scan complete; found ",
+  "台设备": " devices",
+  "请输入 IP 地址，例如 192.168.2.72": "Enter an IP address, e.g. 192.168.2.72",
+  "IP 地址格式不正确": "Invalid IP address format",
+  "ADB 模块未就绪": "ADB module not ready",
+  "地址格式不正确": "Invalid address format",
+  "ADB 会话已添加，正在连接…": "ADB session added; connecting…",
+  "串口已添加，正在连接…": "Serial port added; connecting…",
+  "串口配置已更新": "Serial configuration updated",
+  "串口已添加": "Serial port added",
+  "请选择私钥文件": "Select a key file",
+  "请先在「设置 → 代理」中填写代理服务器": "Enter the proxy server in Settings → Proxy first",
+  "；正在连接的会话重连后生效": "; active sessions will use it after reconnecting",
+  "会话已保存，正在连接…": "Session saved; connecting…",
+  "会话已更新，正在重连…": "Session updated; reconnecting…",
+  "会话已更新": "Session updated",
+  "会话已添加": "Session added",
+  "请输入 IP 地址": "Enter an IP address",
+  "游客访问：不保存该 ADB 设备": "Guest access: this ADB device will not be saved",
+  "游客访问：不保存该串口配置": "Guest access: this serial configuration will not be saved",
+  "游客访问失败：会话信息不完整": "Guest access failed: incomplete session information",
+  "游客访问：关闭窗口后不保留该连接信息": "Guest access: connection details will not be kept after closing",
+  "测试中…": "Testing…",
+  "TCP 已连通，正在进行 SSH 握手…": "TCP connected; performing SSH handshake…",
+  "握手完成，正在验证身份…": "Handshake complete; authenticating…",
+  "身份验证通过": "Authentication successful",
+  "测试失败": "Test failed",
+  "测试连接失败：": "Connection test failed: ",
+  "这个会话已开启代理，但「设置 → 代理」还没有配置完成": "This session uses a proxy, but Settings → Proxy is not fully configured",
+  "删除串口配置": "Delete serial configuration",
+  "只会移除本机保存的串口配置，不会影响串口设备。": "Only the local serial configuration is removed; the serial device is unaffected.",
+  "删除配置": "Delete configuration",
+  "串口配置已删除": "Serial configuration deleted",
+  "还没有保存的串口会话": "No saved serial sessions",
+  "还没有保存的 SSH 会话": "No saved SSH sessions",
+  "ADB 地址已删除": "ADB address deleted",
+  "删除串口": "Delete serial port",
+  "只会移除本机保存的串口配置，不会影响设备。": "Only the local serial configuration is removed; the device is unaffected.",
+  "SSH 会话和串口配置都只会移除本机保存记录，不会影响远端数据。": "Only local records of SSH sessions and serial configurations are removed; remote data is unaffected.",
+  "删除所选": "Delete selected",
+  "删除脚本": "Delete script",
+  "只移除本机保存的预设，不影响远端服务器。": "Only local presets are removed; remote servers are unaffected.",
+  "脚本已删除": "Script deleted",
+  "退出管理": "Exit management",
+  "请先新建会话": "Create a session first",
+  "请先连接 ADB Shell": "Connect ADB Shell first",
+  "请先连接服务器": "Connect to a server first",
+  "双击打开": "Double-click to open",
+  "（空目录）": "(empty directory)",
+  "当前目录跟随左侧目录（已关闭）": "Follow the selected tree directory (disabled)",
+  "返回上级目录": "Go to parent directory",
+  "单击进入目录": "Click to open directory",
+  "双击预览 / 编辑": "Double-click to preview / edit",
+  "已选": "Selected ",
+  "项": " items",
+  "没有匹配的文件或目录": "No matching files or directories",
+  "SFTP 传输限速：": "SFTP speed limit: ",
+  "SFTP 传输已取消限速": "SFTP speed limit removed",
+  "已暂停，可点击继续": "Paused; click to continue",
+  "还原": "Restore",
+  "副本": "Copy",
+  "命名": "Rename",
+  "已暂停": "Paused",
+  "已终止": "Terminated",
+  "没有可打开的目录": "No directory to open",
+  "目录不存在：": "Directory does not exist: ",
+  "打开目录失败": "Failed to open directory",
+  "文件夹不能被同名文件覆盖，请选择跳过或取消上传。": "A folder cannot be overwritten by a file with the same name; skip or cancel the upload.",
+  "覆盖会先上传到临时文件，完整传完后才会替换原文件。": "Overwrite uploads to a temporary file and replaces the original only after completion.",
+  "替换目标失败": "Failed to replace target",
+  "已暂停上传": "Upload paused",
+  "没有文件上传": "No files uploading",
+  "请先重新连接会话后再继续": "Reconnect the session before continuing",
+  "继续下载：": "Resume download: ",
+  "原文件已失效，请重新选择该文件上传以继续断点续传": "The source file is no longer available; select it again to resume the upload",
+  "缺少上传目录，无法继续": "Upload directory missing; cannot continue",
+  "继续上传：": "Resume upload: ",
+  "上传完成：": "Upload complete: ",
+  "上传失败：": "Upload failed: ",
+  "未获取到 IP": "No IP obtained",
+  "清空选择": "Clear selection",
+  "清空目录": "Clear directory",
+  "命令，例如：Get-ChildItem": "commands, e.g. Get-ChildItem",
+  "单击连接": "Click to connect"
+});
+Object.assign(EN_UI, {
+  "串口分区：只向选中的串口会话发送指令，按各会话当前的行尾设置自动结尾，与 SSH、ADB 工作流互不混用。": "Serial section: sends commands only to selected serial sessions, ending each line with that session's line ending; kept separate from SSH and ADB workflows.",
+  "ADB 分区：只对选中的 ADB 设备执行设备动作（Shell 命令、装 APK、改分辨率、截图、导出日志），与 SSH / 串口命令互不混用。": "ADB section: runs device actions only on selected ADB devices (shell commands, install APK, set resolution, screenshot, export log); kept separate from SSH and serial commands.",
+  "SSH 命令": "SSH command",
+  "要发送到 SSH 终端的命令": "Command to send to the SSH terminal",
+  "串口指令": "Serial command",
+  "要发送到串口的指令（按当前行尾自动结尾）": "Command to send to the serial port (appends the current line ending)",
+  "在设备上执行的 Shell 命令，如 pm list packages": "Shell command to run on the device, e.g. pm list packages",
+  "ADB 截图": "ADB screenshot",
+  "保存目录，留空使用默认目录": "Save folder; leave blank for the default folder",
+  "导出 Logcat": "Export Logcat",
+  "例如 1080x1920@320": "e.g. 1080x1920@320",
+  "在线 SSH 会话": "online SSH sessions",
+  "在线串口会话": "online serial sessions",
+  "在线 ADB 设备": "online ADB devices",
+  "当前分区暂无": "No ",
+  "暂无步骤，点击「添加步骤」开始编排": "No steps yet. Click “Add step” to get started.",
+  "点击编辑命令脚本…": "Click to edit command script…",
+  "点击选择 APK 或文件夹": "Click to select APK or folder",
+  "点击浏览选择保存目录（留空使用默认目录）": "Browse for a save folder (leave blank for the default)",
+  "等待": "Wait",
+  "编辑 SSH 命令脚本": "Edit SSH command script",
+  "编辑串口 COM 指令脚本": "Edit serial COM command script",
+  "编辑 ADB Shell 脚本": "Edit ADB Shell script",
+  "编辑命令脚本": "Edit command script",
+  "工作流正在执行，请先停止": "Workflow is running; stop it first",
+  "支持多行脚本；执行时逐行发送，每行按当前串口行尾设置自动结尾，空行自动忽略。": "Supports multi-line scripts, sent line by line using the current serial line ending; blank lines are ignored.",
+  "支持多行脚本；执行时逐行发送，空行自动忽略。": "Supports multi-line scripts, sent line by line; blank lines are ignored.",
+  "在这里输入命令脚本…": "Enter command script here…",
+  "请选择 .apk 文件": "Select a .apk file",
+  "选择 APK 文件（可多选）": "Select APK files (multiple allowed)",
+  "选择 APK 文件夹（自动扫描全部 APK）": "Select APK folder (scan all APKs automatically)",
+  "已选择 APK 文件": "APK file selected",
+  "所选文件夹内未找到 APK 文件": "No APK files found in the selected folder",
+  "缺少 ADB 设备序列号": "Missing ADB device serial",
+  "命令为空": "Command is empty",
+  "文件夹不存在或未找到 APK 文件": "Folder does not exist or no APK files found",
+  "未选择 APK 文件": "No APK file selected",
+  "安装成功": "Installation successful",
+  "安装失败": "Installation failed",
+  "分辨率格式示例：1080x1920@320": "Resolution format example: 1080x1920@320",
+  "修改分辨率失败": "Failed to set resolution",
+  "读取 Logcat 失败": "Failed to read Logcat",
+  "不支持的步骤类型": "Unsupported step type",
+  "已离线，跳过": "offline, skipped",
+  "跳过": "Skip",
+  "完成": "Done",
+  "失败": "Failed",
+  "已停止": "Stopped",
+  "执行完成": "Completed",
+  "工作流已停止": "Workflow stopped",
+  "工作流执行完成": "Workflow completed",
+  "最多添加 50 个步骤": "Up to 50 steps allowed",
+  "修改分辨率": "Set resolution",
+  "尚未导出或导入备份": "No backup exported or imported yet",
+  "关闭会话": "Close session",
+  "此会话内已启用串口": "Serial port enabled in this session",
+  "测试机": "Test device",
+  "调试口": "Debug port",
+  "新密码": "New password",
+  "还没有预设脚本，点右上角「＋ 新建脚本」": "No preset scripts yet. Click “+ New script” at the top right.",
+  "当前没有其他在线的会话。": "No other online sessions.",
+  "暂无触发器规则。添加后，匹配到会话输出会自动发送指定内容。": "No trigger rules yet. After adding a rule, matching session output will automatically send the specified content."
+});
+const EN_PREFIXES = Object.keys(EN_UI).filter(k=>k.length>=4 && (/[:：]\s*$/.test(EN_UI[k]) || / $/.test(EN_UI[k]))).sort((a,b)=>b.length-a.length);
 const S2T = {
   '设':'設','置':'置','系':'系','统':'統','仓':'倉','库':'庫','密':'密','码':'碼','连':'連','线':'線','关':'關','闭':'閉','开':'開',
   '删':'刪','页':'頁','项':'項','为':'為','这':'這','个':'個','应':'應','该':'該','读':'讀','写':'寫','权':'權','务':'務',
@@ -3261,8 +3954,8 @@ const I18N_ORIG_TEXT = new WeakMap();
 const I18N_ORIG_ATTR = new WeakMap();
 function i18nAllowed(el){
   if (!el || !el.closest) return false;
-  if (el.closest('script, style, noscript, pre, code, textarea, input, select, .xterm, .CodeMirror, .editor-body, [data-no-i18n]')) return false;
-  if (el.closest('.tree-scroll') && !el.closest('.adb-tree-empty, .adb-tree-row.root .node-name, .adb-tree-row > .arrow')) return false;
+  if (el.closest('script, style, noscript, pre, code, textarea, input, .xterm, .CodeMirror, .editor-body, [data-no-i18n]')) return false;
+  if (el.closest('.tree-scroll') && !el.closest('.tree-empty, .adb-tree-empty, .adb-tree-row.root .node-name, .adb-tree-row > .arrow')) return false;
   if (el.closest('.session-note, .session-addr-text, .tab-name, .hist-name, .hist-addr, .file-name, .dir-name, .task-name')) return false;
   return true;
 }
@@ -3287,6 +3980,12 @@ function translateCore(text){
     if (m) return 'Edit “' + m[1] + '”';
     m = s.match(/^(\d+) 个$/);
     if (m) return m[1] + (m[1] === '1' ? ' port' : ' ports');
+    m = s.match(/^(\d+) 台$/);
+    if (m) return m[1] + (m[1] === '1' ? ' device' : ' devices');
+    m = s.match(/^单击打开 (.+) 串口 · (.+)$/);
+    if (m) return 'Click to open serial ' + m[1] + ' · ' + m[2];
+    m = s.match(/^串口在线 · (.+)$/);
+    if (m) return 'Serial online · ' + m[1];
     m = s.match(/^串口 (.+) · (.+) · (.+)$/);
     if (m) return 'Serial ' + m[1] + ' · ' + m[2] + ' · ' + m[3];
     m = s.match(/^已选 (\d+) 项$/);
@@ -3301,14 +4000,152 @@ function translateCore(text){
     if (m) return m[1] + ' matches · ' + m[2] + ' total';
     m = s.match(/^(\d+) 核$/);
     if (m) return m[1] + ' cores';
+    m = s.match(/^仓库密码至少需要 (\d+) 位$/);
+    if (m) return 'Vault password must be at least ' + m[1] + ' characters';
+    m = s.match(/^备份密码至少需要 (\d+) 位$/);
+    if (m) return 'Backup password must be at least ' + m[1] + ' characters';
+    m = s.match(/^文件：(.+)。输入这份备份导出时使用的密码；新版备份沿用仓库密码，旧备份使用当时的备份密码。$/);
+    if (m) return 'File: ' + m[1] + '. Enter the password used when this backup was exported; new backups use the vault password, while older backups use the backup password set at the time.';
+    m = s.match(/^备份时间：(.+) · SSH (\d+) 条 · 串口 (\d+) 条。仓库密码不会被覆盖。$/);
+    if (m) return 'Backup time: ' + m[1] + ' · SSH: ' + m[2] + ' · Serial: ' + m[3] + '. The vault password will not be overwritten.';
+    m = s.match(/^SSH (\d+) 条$/);
+    if (m) return 'SSH ' + m[1] + (m[1] === '1' ? ' session' : ' sessions');
+    m = s.match(/^串口 (\d+) 条$/);
+    if (m) return 'Serial ' + m[1] + (m[1] === '1' ? ' profile' : ' profiles');
+    m = s.match(/^主机指纹已变化：(.+)，可能存在中间人攻击，请核对后再操作$/);
+    if (m) return 'Host fingerprint changed: ' + m[1] + '. Possible man-in-the-middle attack; verify before continuing';
+    m = s.match(/^确定断开 (.+) 并关闭当前 ADB 设备会话？$/);
+    if (m) return 'Disconnect ' + m[1] + ' and close the current ADB device session?';
+    m = s.match(/^确定执行「(.+)」？(.*)$/);
+    if (m){
+      let rest = m[2];
+      if (rest === '设备将通过系统电源服务正常关机。') rest = ' The device will shut down normally via the system power service.';
+      else if (rest === '设备会立即断开 ADB 连接并关机。') rest = ' The device will immediately disconnect ADB and shut down.';
+      else if (rest === '设备会立即断开 ADB 连接并重启。') rest = ' The device will immediately disconnect ADB and reboot.';
+      else if (rest) rest = ' ' + (EN_UI[rest] || rest);
+      return 'Run “' + m[1] + '”?' + rest;
+    }
+    m = s.match(/^已重新连接 (.+)$/);
+    if (m) return 'Reconnected ' + m[1];
+    m = s.match(/^设备离线，无法连接 (.+)$/);
+    if (m) return 'Device offline; cannot connect ' + m[1];
+    m = s.match(/^连接已断开 · (\d+)\/15 次重连将在 3 秒后开始$/);
+    if (m) return 'Disconnected · reconnect ' + m[1] + '/15 starts in 3 seconds';
+    m = s.match(/^自动重连 (\d+)\/15$/);
+    if (m) return 'Reconnecting ' + m[1] + '/15';
+    m = s.match(/^本机串口 (\d+) 个 · 已打开会话 (\d+) 个(?: · 日志目录 (.+))?$/);
+    if (m) return 'Local serial ports: ' + m[1] + ' · open sessions: ' + m[2] + (m[3] ? ' · log folder: ' + m[3] : '');
+    m = s.match(/^已下载 (.+) · (.+)$/);
+    if (m) return 'Downloaded ' + m[1] + ' · ' + m[2];
+    m = s.match(/^已上传 (\d+) 个$/);
+    if (m) return m[1] + ' uploaded';
+    m = s.match(/^跳过 (\d+) 个$/);
+    if (m) return m[1] + ' skipped';
+    m = s.match(/^失败 (\d+) 个$/);
+    if (m) return m[1] + ' failed';
+    m = s.match(/^确定删除「(.+)」？$/);
+    if (m) return 'Delete “' + m[1] + '”?';
+    m = s.match(/^确定清空全部 (\d+) 个会话记录吗？$/);
+    if (m) return 'Clear all ' + m[1] + ' saved sessions?';
+    m = s.match(/^确定删除选中的 (\d+) 个？$/);
+    if (m) return 'Delete selected ' + m[1] + ' items?';
+    m = s.match(/^已删除 (\d+) 个会话$/);
+    if (m) return 'Deleted ' + m[1] + (m[1] === '1' ? ' session' : ' sessions');
+    m = s.match(/^已恢复「(.+)」默认快捷键$/);
+    if (m) return 'Restored default shortcut for “' + m[1] + '”';
+    m = s.match(/^该组合已被「(.+)」使用$/);
+    if (m) return 'That combination is already used by “' + m[1] + '”';
+    m = s.match(/^已更新「(.+)」：(.+)$/);
+    if (m) return 'Updated “' + m[1] + '”: ' + m[2];
+    m = s.match(/^正在终止进程 (.+)…$/);
+    if (m) return 'Terminating process ' + m[1] + '…';
+    m = s.match(/^已复制 (.+)（在目标目录右键选择粘贴）$/);
+    if (m) return 'Copied ' + m[1] + ' (right-click the target folder to paste)';
+    m = s.match(/^文件超过 8MB，仅下载前 8MB：(.+)$/);
+    if (m) return 'File exceeds 8 MB; downloading only the first 8 MB: ' + m[1];
+    m = s.match(/^已选择 (\d+) 个 APK$/);
+    if (m) return 'Selected ' + m[1] + ' APKs';
+    m = s.match(/^已扫描到 (\d+) 个 APK$/);
+    if (m) return 'Found ' + m[1] + ' APKs';
+    m = s.match(/^已暂停(上传|下载)：(.+)（可点击继续）$/);
+    if (m) return (m[1] === '上传' ? 'Upload' : 'Download') + ' paused: ' + m[2] + ' (click to continue)';
+    m = s.match(/^续传上传：(.+) 从 (.+) 继续$/);
+    if (m) return 'Resuming upload: ' + m[1] + ' from ' + m[2];
+    m = s.match(/^触发器「(.+)」已触发$/);
+    if (m) return 'Trigger “' + m[1] + '” fired';
+    m = s.match(/^终端输出触发器（(\d+) 条启用）$/);
+    if (m) return 'Terminal output triggers (' + m[1] + ' active)';
+    m = s.match(/^多会话同步输入（已选 (\d+) 个同类目标）$/);
+    if (m) return 'Multi-session sync input (' + m[1] + ' targets selected)';
+    m = s.match(/^同步输入已启用，共 (\d+) 个目标$/);
+    if (m) return 'Sync input enabled for ' + m[1] + ' targets';
+    m = s.match(/^输入命令，Enter 发送到 ADB Shell$/);
+    if (m) return 'Enter a command; press Enter to send to ADB Shell';
+    m = s.match(/^目标位置已存在同名文件夹“(.+)”$/);
+    if (m) return 'A folder named “' + m[1] + '” already exists at the destination';
+    m = s.match(/^目标目录中已有同名文件“(.+)”$/);
+    if (m) return 'A file named “' + m[1] + '” already exists in the destination';
+    m = s.match(/^确定删除“(.+)”吗？$/);
+    if (m) return 'Delete “' + m[1] + '”?';
+    m = s.match(/^会用 (.+) 覆盖 (.+)，是否继续？$/);
+    if (m) return 'This will overwrite ' + m[2] + ' with ' + m[1] + '. Continue?';
+    m = s.match(/^将 (.+) 复制为 (.+)？$/);
+    if (m) return 'Copy ' + m[1] + ' to ' + m[2] + '?';
+    m = s.match(/^目录“(.+)”会递归复制其中所有文件，可能较慢。是否继续？$/);
+    if (m) return 'The folder “' + m[1] + '” and all its files will be copied recursively. This may take a while. Continue?';
+    m = s.match(/^打开 (.+)$/);
+    if (m) return 'Open ' + m[1];
+    m = s.match(/^请在 (.+) 分区至少添加一个步骤并填写内容$/);
+    if (m) return 'Add at least one step with content in the ' + (EN_UI[m[1]] || m[1]) + ' section';
+    m = s.match(/^请在 (.+) 分区至少选择一个在线目标$/);
+    if (m) return 'Select at least one online target in the ' + (EN_UI[m[1]] || m[1]) + ' section';
+    m = s.match(/^开始执行（(.+) 分区）：(\d+) 个目标，(\d+) 个步骤$/);
+    if (m) return 'Started (' + (EN_UI[m[1]] || m[1]) + ' section): ' + m[2] + ' targets, ' + m[3] + ' steps';
+    m = s.match(/^\[(.+)\] 已离线，跳过$/);
+    if (m) return '[' + m[1] + '] offline, skipped';
+    m = s.match(/^－ \[(.+)\] (.+) 跳过 (.+)（仅支持 ADB 设备）$/);
+    if (m) return '－ [' + m[1] + '] ' + m[2] + ' skipped ' + (EN_UI[m[3]] || m[3]) + ' (ADB devices only)';
+    m = s.match(/^已停止（成功 (\d+) 个，失败 (\d+) 个）$/);
+    if (m) return 'Stopped (' + m[1] + ' succeeded, ' + m[2] + ' failed)';
+    m = s.match(/^全部安装成功（(\d+) 个）$/);
+    if (m) return 'All installations succeeded (' + m[1] + ')';
+    m = s.match(/^成功 (\d+) 个，失败 (\d+) 个(.*)$/);
+    if (m) return m[1] + ' succeeded, ' + m[2] + ' failed' + m[3];
+    m = s.match(/^(\d+) 个 APK：(.+)$/);
+    if (m) return m[1] + ' APKs: ' + m[2];
+    m = s.match(/^（(\d+) 个 APK）$/);
+    if (m) return ' (' + m[1] + ' APKs)';
+    m = s.match(/^正则表达式无效：(.+)$/);
+    if (m) return 'Invalid regular expression: ' + m[1];
+    m = s.match(/^打开浏览窗口失败：(.+)$/);
+    if (m) return 'Failed to open file picker: ' + m[1];
+    m = s.match(/^只能选择 \.apk 文件：(.+)$/);
+    if (m) return 'Only .apk files can be selected: ' + m[1];
     if (window.ONLYLINK_ADB_I18N && typeof window.ONLYLINK_ADB_I18N.pattern === 'function'){
       const pat = window.ONLYLINK_ADB_I18N.pattern(s);
       if (pat != null) return pat;
+    }
+    let best = null;
+    for (const k of EN_PREFIXES){
+      if (s.length <= k.length || !s.startsWith(k)) continue;
+      const v = EN_UI[k];
+      if (!v) continue;
+      if (!best || k.length > best.length) best = {k, v};
+    }
+    if (best){
+      const rest = s.slice(best.k.length).replace(/^\s+/, '');
+      return best.v + translateCore(rest);
     }
     return s;
   }
   if (uiLang === 'zh-Hant') return toHant(s);
   return s;
+}
+function trUi(text){
+  if (uiLang === 'zh-Hans') return String(text || '');
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(String(text || ''));
+  if (!m) return String(text || '');
+  return m[1] + translateCore(m[2]) + m[3];
 }
 function localizeTextNode(node){
   if (!node || node.nodeType !== 3) return;
@@ -3662,10 +4499,18 @@ function wsUrl(){
 }
 function openWS(s, first){
   if (s.ws && (s.ws.readyState === 0 || s.ws.readyState === 1)) { if (first) wsSend(s, first); return; }
+  if (s.kind === 'ssh'){
+    if (s.sshWallTimer){ clearTimeout(s.sshWallTimer); s.sshWallTimer = 0; }
+    s.sshWallPending = '';
+    s.sshWallHoldKind = 0;
+  }
   const ws = new WebSocket(wsUrl());
   const gen = (s.connGen || 0) + 1;
   s.connGen = gen;
   s.ws = ws;
+  s.fwds = {};
+  s.fwdNotified = {};
+  if (s === active && $('sshFwdModal') && !$('sshFwdModal').hidden) renderSshFwds();
   ws.onopen = ()=>{
     if (s.connGen !== gen || s.ws !== ws) return;
     s.wsReady = true;
@@ -3677,6 +4522,7 @@ function openWS(s, first){
     if (s.closed || s.connGen !== gen || s.ws !== ws) return;
     const wasConnecting = s.mode === 'connecting';
     s.wsReady = false; s.ws = null;
+    s.fwds = {}; s.fwdNotified = {};
     if (s.putWaiters && s.putWaiters.length){
       const ws = s.putWaiters; s.putWaiters = [];
       ws.forEach(w=>w({ok:0, msg:'连接已断开'}));
@@ -3706,6 +4552,189 @@ function openWS(s, first){
 function wsSend(s, obj){
   if (!s.ws || s.ws.readyState !== 1) return false;
   s.ws.send(JSON.stringify(obj)); return true;
+}
+const SSH_WALL_MARKER = 'Broadcast message from ';
+function isSshWallHeader(line){
+  return /^Broadcast message from\s+.+?\([^()]*\)\s+\([^()]*\):\s*$/.test(String(line || ''));
+}
+function parseSshWallBody(buf, pos){
+  const bodyLines = [];
+  while (pos < buf.length){
+    const nxt = buf.indexOf('\n', pos);
+    if (nxt < 0) return null;
+    const line = buf.slice(pos, nxt).replace(/\r$/, '');
+    pos = nxt + 1;
+    if (!bodyLines.length && line === '') continue;
+    if (line === '') return { end: pos, body: bodyLines.join('\n') };
+    bodyLines.push(line);
+  }
+  return null;
+}
+function parseSshWallBlock(buf, idx){
+  const nl = buf.indexOf('\n', idx);
+  if (nl < 0) return null;
+  const headerLine = buf.slice(idx, nl).replace(/\r$/, '');
+  if (!isSshWallHeader(headerLine)) return { bad: true };
+  const body = parseSshWallBody(buf, nl + 1);
+  if (!body) return null;
+  return { end: body.end, headerLine, body: body.body };
+}
+function sshWallNotify(s, headerLine, body){
+  const cleanBody = String(body || '').replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').trim();
+  const hm = String(headerLine || '').match(/^Broadcast message from\s+(.+?)\s+\(([^()]*)\)\s+\(([^()]*)\):\s*$/);
+  const sender = hm ? hm[1].trim() : '';
+  const msg = 'SSH 广播' + (sender ? ' · ' + sender : '') + '：' + (cleanBody || '（空消息）');
+  const now = Date.now();
+  if (s.lastSshWallMsg === msg && now - (s.lastSshWallAt || 0) < 15000) return;
+  s.lastSshWallMsg = msg;
+  s.lastSshWallAt = now;
+  try { toast(msg, 'warn'); } catch(e){}
+}
+function sshWallPendingHasBody(pending){
+  const idx = pending.indexOf(SSH_WALL_MARKER);
+  if (idx < 0) return false;
+  const nl = pending.indexOf('\n', idx);
+  if (nl < 0) return false;
+  let pos = nl + 1;
+  while (pos < pending.length){
+    const nxt = pending.indexOf('\n', pos);
+    if (nxt < 0) return false;
+    const line = pending.slice(pos, nxt).replace(/\r$/, '');
+    pos = nxt + 1;
+    if (line) return true;
+  }
+  return false;
+}
+function consumeSshWallPendingBlock(s, pending){
+  const idx = pending.indexOf(SSH_WALL_MARKER);
+  if (idx < 0) return false;
+  const nl = pending.indexOf('\n', idx);
+  if (nl < 0) return false;
+  const headerLine = pending.slice(idx, nl).replace(/\r$/, '');
+  if (!isSshWallHeader(headerLine)) return false;
+  let pos = nl + 1;
+  const lines = [];
+  while (pos < pending.length){
+    const nxt = pending.indexOf('\n', pos);
+    if (nxt < 0){
+      const tail = pending.slice(pos).replace(/\r$/, '');
+      if (tail) lines.push(tail);
+      break;
+    }
+    const line = pending.slice(pos, nxt).replace(/\r$/, '');
+    pos = nxt + 1;
+    if (!lines.length && line === '') continue;
+    if (line === '') break;
+    lines.push(line);
+  }
+  sshWallNotify(s, headerLine, lines.join('\n'));
+  return true;
+}
+function flushSshWallPending(s){
+  s.sshWallTimer = 0;
+  if (!s || s.closed || !s.term) return;
+  const pending = s.sshWallPending || '';
+  const kind = s.sshWallHoldKind || 0;
+  s.sshWallPending = '';
+  s.sshWallHoldKind = 0;
+  if (!pending) return;
+  if (kind === 2){
+    if (consumeSshWallPendingBlock(s, pending)) return;
+  }
+  try {
+    if (!s.hlState) s.hlState = {list:[]};
+    const out = hlRender(pending, s.hlState);
+    const follow = termIsAtBottom(s.term) || !document.hasFocus() || document.hidden;
+    s.term.write(out, ()=>{ if (follow) termFollowLatest(s, true); });
+  } catch(e){ try { s.term.write(pending); } catch(_){} }
+}
+function sshFilterTerminalText(s, incoming, final){
+  let pending = s.sshWallPending || '';
+  const holdWas = s.sshWallHoldKind || 0;
+  let incomingText = incoming || '';
+  if (pending && holdWas === 2 && incomingText && pending.endsWith('\n') && incomingText[0] !== '\n' && incomingText[0] !== '\r' && sshWallPendingHasBody(pending)){
+    if (consumeSshWallPendingBlock(s, pending)){
+      pending = '';
+      if (incomingText[0] === '\x07') incomingText = incomingText.slice(1);
+    }
+  }
+  let buf = pending + incomingText;
+  s.sshWallPending = '';
+  s.sshWallHoldKind = 0;
+  if (s.sshWallTimer){ clearTimeout(s.sshWallTimer); s.sshWallTimer = 0; }
+  let out = '';
+  let holdKind = 0;
+  while (buf.length){
+    const idx = buf.indexOf(SSH_WALL_MARKER);
+    if (idx < 0){ holdKind = 0; break; }
+    if (idx > 0){
+      const prev = buf[idx - 1];
+      if (prev !== '\n' && prev !== '\r' && prev !== '\x07'){
+        const cut = idx + 1;
+        out += buf.slice(0, cut);
+        buf = buf.slice(cut);
+        continue;
+      }
+    }
+    let start = idx;
+    while (start > 0 && (buf[start - 1] === '\n' || buf[start - 1] === '\r' || buf[start - 1] === '\x07')) start--;
+    const parsed = parseSshWallBlock(buf, idx);
+    if (!parsed){
+      out += buf.slice(0, start);
+      buf = buf.slice(start);
+      holdKind = 2;
+      break;
+    }
+    if (parsed.bad){
+      out += buf.slice(0, idx + SSH_WALL_MARKER.length);
+      buf = buf.slice(idx + SSH_WALL_MARKER.length);
+      continue;
+    }
+    out += buf.slice(0, start);
+    sshWallNotify(s, parsed.headerLine, parsed.body);
+    buf = buf.slice(parsed.end);
+    if (buf[0] === '\x07') buf = buf.slice(1);
+  }
+  if (buf && holdKind === 0){
+    let hold = 0;
+    let j = buf.length;
+    while (j > 0 && (buf[j - 1] === '\n' || buf[j - 1] === '\r')) j--;
+    if (j < buf.length){
+      hold = buf.length - j;
+    } else {
+      for (let k = Math.min(SSH_WALL_MARKER.length - 1, buf.length); k >= 1; k--){
+        if (buf.endsWith(SSH_WALL_MARKER.slice(0, k))){
+          const st = buf.length - k;
+          if (st === 0 || buf[st - 1] === '\n' || buf[st - 1] === '\r' || buf[st - 1] === '\x07'){
+            let h = st;
+            while (h > 0 && (buf[h - 1] === '\n' || buf[h - 1] === '\r' || buf[h - 1] === '\x07')) h--;
+            hold = buf.length - h;
+            break;
+          }
+        }
+      }
+    }
+    if (hold > 0 && !final){
+      if (hold < buf.length) out += buf.slice(0, buf.length - hold);
+      buf = buf.slice(buf.length - hold);
+      holdKind = 1;
+    } else {
+      out += buf;
+      buf = '';
+    }
+  }
+  if (!buf) holdKind = 0;
+  s.sshWallPending = buf;
+  s.sshWallHoldKind = holdKind;
+  if (buf && !final){
+    const delay = holdKind === 2 ? 180 : 70;
+    s.sshWallTimer = setTimeout(()=>flushSshWallPending(s), delay);
+  } else if (buf && final){
+    out += buf;
+    s.sshWallPending = '';
+    s.sshWallHoldKind = 0;
+  }
+  return out;
 }
 function handleMsg(s, m){
   if (!s || s.closed) return;
@@ -3753,12 +4782,23 @@ function handleMsg(s, m){
     case 'pty':{
       if (s.manualDisconnect && s.mode === 'idle') break;
       const bytes = b64ToBytes(m.b || '');
+      let trigText = '';
+      let follow = false;
       try {
+        follow = termIsAtBottom(s.term) || !document.hasFocus() || document.hidden;
         if (!s.dec) s.dec = new TextDecoder('utf-8');
         if (!s.hlState) s.hlState = {list:[]};
-        const text = s.dec.decode(bytes, {stream:true});
-        if (text){ trackSessionCwd(s, text); s.term.write(hlRender(text, s.hlState)); }
+        let text = s.dec.decode(bytes, {stream:true});
+        if (s.kind === 'ssh' && text) text = sshFilterTerminalText(s, text, false);
+        trigText = text;
+        if (text){
+          trackSessionCwd(s, text);
+          const out = hlRender(text, s.hlState);
+          s.term.write(out, ()=>{ if (follow) termFollowLatest(s, true); });
+        }
       } catch(e){ s.term.write(bytes); }
+      if (follow) termFollowLatest(s, true);
+      if (trigText) checkTriggers(s, trigText);
       s.rx += bytes.length; if (s === active) updateCounters(s);
       break;
     }
@@ -3774,6 +4814,29 @@ function handleMsg(s, m){
     case 'tree':{
       renderTree(s, m.path, m.items || []);
       if (m.err) toast(m.err, 'err');
+      break;
+    }
+    case 'fwd':{
+      if (!s.fwds) s.fwds = {};
+      const prev = s.fwds[m.id] || {};
+      s.fwds[m.id] = {
+        id: m.id,
+        state: m.state || prev.state || 'starting',
+        mode: m.mode || prev.mode || '',
+        listen: m.listen || prev.listen || '',
+        target: m.target || prev.target || '',
+        msg: m.msg || ''
+      };
+      if (m.state === 'stopped') delete s.fwds[m.id];
+      if (s === active) renderSshFwds();
+      if (m.state === 'error') toast(m.msg || '端口转发失败', 'err');
+      else if (m.state === 'listening'){
+        if (!s.fwdNotified) s.fwdNotified = {};
+        if (!s.fwdNotified[m.id]){
+          s.fwdNotified[m.id] = 1;
+          toast(m.msg || '端口转发已启动', 'ok');
+        }
+      }
       break;
     }
     case 'stats': renderStats(s, m.d || {}); break;
@@ -3800,12 +4863,18 @@ function handleMsg(s, m){
     }
     case 'put': onPutChunk(s, m); break;
     case 'exists': onExists(s, m); break;
+    case 'stat': onStat(s, m); break;
     case 'promoted': onPromoted(s, m); break;
     case 'dl': onDownload(s, m); break;
     case 'dlprog':{
-      const t = sessTransfers(s).find(x=>x.type === 'download' && x.path === m.path && x.status === 'running');
-      if (t && m.total > 0) updateTransfer(t, m.size / m.total * 100, m.unit === 'files' ? (m.bytes || 0) : m.size);
-      else if (t && m.size) { t.bytes = m.size; renderTransferHistory(); }
+      let t = null;
+      if (m.id) t = sessTransfers(s).find(x=>x.type === 'download' && x.id === m.id && x.status === 'running');
+      if (!t) t = sessTransfers(s).find(x=>x.type === 'download' && x.path === m.path && x.status === 'running');
+      if (t){
+        if (m.file_count != null) t.fileCount = Number(m.file_count) || 0;
+        if (m.total > 0) updateTransfer(t, m.size / m.total * 100, m.unit === 'files' ? (m.bytes || 0) : m.size);
+        else if (m.size){ t.bytes = m.size; renderTransferHistory(); }
+      }
       break;
     }
     case 'copyprog':{
@@ -3821,7 +4890,7 @@ function handleMsg(s, m){
       break;
     }
     case 'dlfile':{
-      const wasCanceled = sessTransfers(s).some(x=>x.type === 'download' && x.path === m.path && x.canceled);
+      const wasCanceled = sessTransfers(s).some(x=>x.type === 'download' && (m.id ? x.id === m.id : x.path === m.path) && (x.canceled || x.paused));
       finishDownloadByPath(s, m.path, !!m.ok, m);
       if (wasCanceled) break;
       if (m.ok) toast(m.msg || ('已保存到 ' + (m.local || 'Downloads')), 'ok');
@@ -4050,8 +5119,92 @@ function updateSerialBar(s){
   el.btnSerialConn.title = st === 'live' ? '关闭串口' : st === 'error' ? '重新打开串口' : '打开串口';
   updateSerialPaneUI(s);
   updateSerialTimedUI(s);
+  updateSerialLineUI(s);
+  updateSerialPauseButtons(s);
   if (s.kind === 'serial') updateSerialLogUI(s);
   syncSerialSaveState(s);
+}
+function updateSerialPauseButtons(s){
+  const b1 = $('btnSerialPause');
+  if (b1){
+    const show = !!(s && s.kind === 'serial' && !s.pane && s.mode === 'live');
+    b1.hidden = !show;
+    const paused = !!(s && s.serialPaused);
+    b1.textContent = paused ? '继续' : '暂停';
+    b1.classList.toggle('on', paused);
+    b1.title = paused ? '继续显示并回放缓存输出' : '暂停终端显示（串口仍在后台接收）';
+  }
+  const b2 = $('btnSerialPanePause');
+  if (b2){
+    const show = !!(s && s.kind === 'serial' && s.pane && s.mode === 'live');
+    b2.hidden = !show;
+    const paused = !!(s && s.serialPaused);
+    b2.textContent = paused ? '继续' : '暂停';
+    b2.classList.toggle('on', paused);
+  }
+}
+function resetSerialPause(s){
+  if (!s) return;
+  s.serialPaused = false;
+  s.serialPauseBuf = [];
+  s.serialPauseBytes = 0;
+  resetSerialPretty(s);
+}
+function toggleSerialPause(s){
+  if (!s || s.kind !== 'serial'){ toast('请先选择串口会话', 'err'); return; }
+  if (s.mode !== 'live'){ toast('请先连接串口', 'err'); return; }
+  if (!s.serialPaused){
+    s.serialPaused = true;
+    s.serialPauseBuf = s.serialPauseBuf || [];
+    s.serialPauseBytes = 0;
+    toast('已暂停终端显示，串口仍在后台接收', 'ok');
+  } else {
+    const buf = s.serialPauseBuf || [];
+    s.serialPaused = false;
+    s.serialPauseBuf = [];
+    s.serialPauseBytes = 0;
+    if (buf.length && s.term){
+      try { s.term.write(buf.join(''), ()=>serialFollowBottom(s)); } catch(e){}
+    }
+    serialFollowBottom(s);
+    toast('已继续显示串口输出', 'ok');
+  }
+  updateSerialPauseButtons(s);
+  if (s === active) updateSerialBar(s);
+  if (s.pane) updateSerialPaneUI(s);
+}
+function serialLineState(s){
+  if (!s.serialLine) s.serialLine = {dtr:true, rts:true, cts:false, dsr:false, cd:false, ri:false};
+  return s.serialLine;
+}
+function updateSerialLineUI(s){
+  if (!el.btnSerialLine) return;
+  const live = !!(s && s.kind === 'serial' && s.mode === 'live');
+  const st = serialLineState(s || {});
+  const setPin = (node, on)=>{
+    if (!node) return;
+    node.classList.toggle('on', !!(live && on));
+  };
+  setPin(el.serialPinCts, st.cts);
+  setPin(el.serialPinDsr, st.dsr);
+  setPin(el.serialPinCd, st.cd);
+  setPin(el.serialPinRi, st.ri);
+  const setSw = (node, on)=>{
+    if (!node) return;
+    node.classList.toggle('on', !!(live && on));
+    node.setAttribute('aria-pressed', on ? 'true' : 'false');
+    node.disabled = !live;
+  };
+  setSw(el.serialDtrToggle, st.dtr);
+  setSw(el.serialRtsToggle, st.rts);
+  if (el.serialBreakBtn) el.serialBreakBtn.disabled = !live;
+  el.btnSerialLine.classList.toggle('on', live && !!el.serialLinePop && !el.serialLinePop.hidden);
+}
+function serialLineSend(patch){
+  const s = active;
+  if (!s || s.kind !== 'serial' || s.mode !== 'live'){ toast('请先连接串口', 'err'); return false; }
+  if (!wsSend(s, Object.assign({t:'serial_line'}, patch))){ toast('串口未连接', 'err'); return false; }
+  return true;
 }
 function syncSerialSaveState(s){
   if (!el.btnSerialSave) return;
@@ -4141,6 +5294,7 @@ function updateSerialPaneUI(p){
   el.btnSerialPaneHex.classList.toggle('on', !!q.hex);
   el.serialPaneInput.placeholder = q.hex ? '输入 HEX 字节，如 01 03 00 00' : '输入要发送的数据，Enter 发送';
   el.btnSerialPaneConn.textContent = p.mode === 'live' ? '断开' : p.mode === 'connecting' ? '取消' : p.mode === 'error' ? '重连' : '连接';
+  updateSerialPauseButtons(p);
   updateSerialLogUI(p);
 }
 function serialStamp(){
@@ -4186,18 +5340,170 @@ function serialDecode(s, bytes){
     return bytesToText(bytes);
   }
 }
+function termIsAtBottom(t){
+  try {
+    const b = t && t.buffer && t.buffer.active;
+    if (!b) return true;
+    return b.viewportY >= b.baseY - 1;
+  } catch(e){ return true; }
+}
+function termScrollBottom(s){
+  try { if (s && s.term && !s.closed) s.term.scrollToBottom(); } catch(e){}
+}
+function termFollowLatest(s, force){
+  if (!s || !s.term || s.closed) return;
+  if (s.kind === 'serial'){
+    if (serialUiCfg(s).autoscroll === false) return;
+  } else if (!force && s.autoscroll === false){
+    return;
+  }
+  const run = ()=>termScrollBottom(s);
+  run();
+  setTimeout(run, 0);
+  setTimeout(run, 60);
+  requestAnimationFrame(run);
+}
+function serialFmtCharWidth(ch){
+  const cp = ch.codePointAt(0);
+  if (cp === 9) return 4;
+  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff)) return 2;
+  return 1;
+}
+function serialAnsiTokens(line){
+  const tokens = [];
+  const re = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+  let last = 0, m;
+  const addChars = (str)=>{
+    for (const ch of Array.from(str)){
+      if (ch === '\r') continue;
+      tokens.push({ t: ch, w: serialFmtCharWidth(ch), esc: false });
+    }
+  };
+  while ((m = re.exec(line)) !== null){
+    if (m.index > last) addChars(line.slice(last, m.index));
+    tokens.push({ t: m[0], w: 0, esc: true });
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) addChars(line.slice(last));
+  return tokens;
+}
+function serialWrapAnsiLine(line, firstLimit, nextLimit, indent){
+  const tokens = serialAnsiTokens(line);
+  const pad = ' '.repeat(indent);
+  let out = '', col = 0, limit = firstLimit, has = false, pending = '', word = null;
+  const flushWord = ()=>{
+    if (!word) return;
+    const w = word;
+    word = null;
+    if (has && col + w.width > limit){
+      out += '\r\n' + pad;
+      col = indent; limit = nextLimit; has = true;
+    }
+    if (col + w.width <= limit){
+      for (const p of w.parts) out += p.t;
+      col += w.width; has = true;
+      return;
+    }
+    let pre = '';
+    for (const p of w.parts){
+      if (p.esc){ pre += p.t; continue; }
+      if (col + p.w > limit && has){
+        out += pre; pre = '';
+        out += '\r\n' + pad;
+        col = indent; limit = nextLimit; has = true;
+      }
+      out += pre; pre = '';
+      out += p.t; col += p.w; has = true;
+    }
+    if (pre) out += pre;
+  };
+  for (const tk of tokens){
+    if (tk.esc){
+      if (word) word.parts.push(tk); else pending += tk.t;
+      continue;
+    }
+    if (tk.t === ' ' || tk.t === '\t'){
+      flushWord();
+      const sw = tk.t === '\t' ? 4 : 1;
+      if (has && col + sw > limit){
+        out += pending; pending = '';
+        out += '\r\n' + pad;
+        col = indent; limit = nextLimit; has = true;
+        continue;
+      }
+      if (pending){ out += pending; pending = ''; }
+      out += tk.t === '\t' ? '    ' : tk.t;
+      col += sw; has = true;
+      continue;
+    }
+    if (!word) word = { parts: [], width: 0 };
+    if (pending){ word.parts.push({ t: pending, w: 0, esc: true }); pending = ''; }
+    word.parts.push(tk);
+    word.width += tk.w;
+  }
+  flushWord();
+  out += pending;
+  return out;
+}
+function serialPrettyLine(s, line, q){
+  line = String(line == null ? '' : line).replace(/\r$/, '');
+  if (!line) return '';
+  const plain = stripTerminalAnsi(line);
+  const noStamp = plain.replace(/^\s*\[\d{2}:\d{2}:\d{2}\.\d{3}\]\s?/, '');
+  if (!/^\s*(\[\s*\d+(?:[.:]\d+)?\]|\d{2}[-:]\d{2}\s+\d{2}:\d{2}:\d{2}|[VDIWEFA]\/)/.test(noStamp)) return line;
+  const cols = Math.max(40, Number(s && s.term && s.term.cols) || 120) - 1;
+  const hasStamp = /^\s*\[\d{2}:\d{2}:\d{2}\.\d{3}\]/.test(plain);
+  const indent = hasStamp ? 15 : 2;
+  return serialWrapAnsiLine(line, cols, Math.max(20, cols - indent), indent);
+}
+function serialFlushPretty(s){
+  if (!s) return;
+  if (s.serialPrettyTimer){ clearTimeout(s.serialPrettyTimer); s.serialPrettyTimer = 0; }
+  const rest = s.serialPrettyBuf || '';
+  s.serialPrettyBuf = '';
+  if (!rest || s.closed || !s.term) return;
+  const q = serialUiCfg(s);
+  serialWriteDisplay(s, serialPrettyLine(s, rest, q));
+  scheduleSerialLogView(s);
+}
+function serialPrettyFeed(s, text, q){
+  if (!text || !s || !s.term || q.hex) return text || '';
+  s.serialPrettyBuf = (s.serialPrettyBuf || '') + text;
+  let out = '', idx;
+  while ((idx = s.serialPrettyBuf.indexOf('\n')) >= 0){
+    const line = s.serialPrettyBuf.slice(0, idx);
+    s.serialPrettyBuf = s.serialPrettyBuf.slice(idx + 1);
+    out += serialPrettyLine(s, line, q) + '\r\n';
+  }
+  if (s.serialPrettyBuf.length > 8192){
+    out += serialPrettyLine(s, s.serialPrettyBuf, q);
+    s.serialPrettyBuf = '';
+  }
+  if (s.serialPrettyTimer){ clearTimeout(s.serialPrettyTimer); s.serialPrettyTimer = 0; }
+  if (s.serialPrettyBuf) s.serialPrettyTimer = setTimeout(()=>serialFlushPretty(s), 55);
+  return out;
+}
+function serialWriteDisplay(s, text){
+  if (!text || !s || !s.term) return;
+  if (s.serialPaused){
+    if (!s.serialPauseBuf) s.serialPauseBuf = [];
+    s.serialPauseBuf.push(text);
+    return;
+  }
+  const follow = serialUiCfg(s).autoscroll !== false;
+  try { s.term.write(text, follow ? ()=>serialFollowBottom(s) : undefined); } catch(e){}
+  if (follow) serialFollowBottom(s);
+}
+function resetSerialPretty(s){
+  if (!s) return;
+  if (s.serialPrettyTimer){ clearTimeout(s.serialPrettyTimer); s.serialPrettyTimer = 0; }
+  s.serialPrettyBuf = '';
+}
 function serialFollowBottom(s){
   if (!s || !s.term) return;
-  const q = serialUiCfg(s);
-  if (q.autoscroll === false) return;
-  try { s.term.scrollToBottom(); } catch(e){}
-  
-
-  requestAnimationFrame(()=>{
-    if (!s.closed && s.term && serialUiCfg(s).autoscroll !== false){
-      try { s.term.scrollToBottom(); } catch(e){}
-    }
-  });
+  if (serialUiCfg(s).autoscroll === false) return;
+  termFollowLatest(s, true);
 }
 function serialQueueLog(s, text, dir){
   if (!s || !text) return;
@@ -4229,19 +5535,36 @@ function serialAppendRx(s, b64){
   s.rx += bytes.length;
   s.lastRxAt = Date.now();
   const q = serialUiCfg(s);
-  let text = serialDecode(s, bytes);
-   
+  const plain = serialDecode(s, bytes);
+  if (plain){
+    const flat = plain.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '').split('\n').map(x=>x.trim()).filter(Boolean);
+    if (flat.length) s.serialLastLine = flat[flat.length - 1].slice(-240);
+  }
+  checkTriggers(s, plain);
+  let text = plain;
   if (text && !q.hex){
     if (!s.serialHlState) s.serialHlState = {list:[]};
     text = hlRender(text, s.serialHlState);
   }
   if (text) text = serialStampText(s, text, q.timestamp !== false);
   if (text) serialQueueLog(s, text, 'RX');
-  const follow = q.autoscroll !== false;
-  try {
-    s.term.write(text, follow ? ()=>serialFollowBottom(s) : undefined);
-  } catch(e){}
-  if (follow) serialFollowBottom(s);
+  const out = text ? serialPrettyFeed(s, text, q) : '';
+  if (s.serialPaused){
+    if (out){
+      if (!s.serialPauseBuf) s.serialPauseBuf = [];
+      s.serialPauseBuf.push(out);
+    }
+    s.serialPauseBytes = (s.serialPauseBytes || 0) + bytes.length;
+    if (s.serialPauseBytes > 4 * 1024 * 1024){
+      try { s.term.write((s.serialPauseBuf || []).join('')); } catch(e){}
+      s.serialPauseBuf = [];
+      s.serialPauseBytes = 0;
+    }
+    scheduleSerialLogView(s);
+    if (serialVisible(s)){ updateCounters(s); updateSerialBar(s); }
+    return;
+  }
+  if (out) serialWriteDisplay(s, out);
   scheduleSerialLogView(s);
   if (serialVisible(s)){ updateCounters(s); updateSerialBar(s); }
 }
@@ -4250,6 +5573,7 @@ function handleSerialMsg(s, m){
   if (m.t === 'hello') return;
   if (m.t === 'toast'){ toast(m.msg || '', m.kind || ''); return; }
   if (m.t === 'serial'){ serialAppendRx(s, m.b || ''); return; }
+  if (m.t === 'serial_proto'){ onSerialProto(s, m); return; }
   if (m.t === 'serial_log'){
     if (m.logFile) s.logFile = m.logFile;
     if (m.logDir){ s.logDir = m.logDir; if (s.serial) s.serial.logDir = m.logDir; }
@@ -4262,14 +5586,22 @@ function handleSerialMsg(s, m){
     updateSerialLogUI(s);
     return;
   }
+  if (m.t === 'serial_lines'){
+    const st = serialLineState(s);
+    ['dtr','rts','cts','dsr','cd','ri'].forEach((k)=>{ if (m[k] !== undefined) st[k] = !!m[k]; });
+    updateSerialLineUI(s);
+    return;
+  }
   if (m.t !== 'status') return;
 
   if (m.logFile) s.logFile = m.logFile;
   if (m.logDir && s.serial) s.serial.logDir = m.logDir;
   const st = m.state;
   if (st === 'connecting'){
+    resetSerialPause(s);
     setMode(s, 'connecting', m.msg || '正在打开串口');
   } else if (st === 'live'){
+    resetSerialPause(s);
     s.connectedAt = Date.now();
     s.lastRxAt = Date.now();
     s.liveOnce = true;
@@ -4288,12 +5620,13 @@ function handleSerialMsg(s, m){
       try { s.term.reset(); s.term.clear(); } catch(e){}
       s.serialLineStart = true;
       s.serialHlState = {list:[]};
+      resetSerialPretty(s);
     }
     s.serialClearOnLive = false;
     setMode(s, 'live', m.msg || '串口已打开');
     try {
-      s.term.write('\r\n\x1b[32m● 串口已打开 ' + esc(s.host) + ' · ' + serialCfgText(s) + '\x1b[0m\r\n');
-      if (autoBack) s.term.write('\x1b[32m● 串口已自动重新连接，继续接收输出\x1b[0m\r\n');
+      s.term.write('\r\n\x1b[32m' + trUi('● 串口已打开') + ' ' + esc(s.host) + ' · ' + serialCfgText(s) + '\x1b[0m\r\n');
+      if (autoBack) s.term.write('\x1b[32m' + trUi('● 串口已自动重新连接，继续接收输出') + '\x1b[0m\r\n');
     } catch(e){}
     s.serialLineStart = true;
     serialFollowBottom(s);
@@ -4302,15 +5635,17 @@ function handleSerialMsg(s, m){
     if (clearOnOpen) serialClearLogRemote(s);
   } else if (st === 'error'){
     const msg = m.msg || '串口打开失败';
+    resetSerialPause(s);
     const quiet = !!s.serialAutoRetry;
     setMode(s, 'error', msg);
     if (!quiet){
       toast(msg, 'err');
-      try { s.term.write('\r\n\x1b[31m● ' + esc(msg) + ' · 等待串口上线后自动重连…\x1b[0m\r\n'); } catch(e){}
+      try { s.term.write('\r\n\x1b[31m● ' + esc(trUi(msg)) + ' · ' + trUi('等待串口上线后自动重连…') + '\x1b[0m\r\n'); } catch(e){}
       s.serialLineStart = true;
     }
     scheduleSerialReconnect(s);
   } else if (st === 'closed'){
+    resetSerialPause(s);
     setMode(s, 'idle', '串口已关闭');
     if (s.serialManualStop){
       s.serialManualStop = false;
@@ -4323,7 +5658,7 @@ function handleSerialMsg(s, m){
   updateSerialBar(s);
   if (s.pane) updateSerialPaneUI(s);
 }
-function serialSendBytes(s, bytes, shown){
+function serialSendBytes(s, bytes, shown, opts){
   if (!s || s.kind !== 'serial') return false;
   if (s.mode !== 'live' || !s.ws || s.ws.readyState !== 1){
     toast('请先打开串口', 'err');
@@ -4338,6 +5673,7 @@ function serialSendBytes(s, bytes, shown){
     return false;
   }
   s.tx += bytes.length;
+  if (!opts || opts.sync !== false) syncBroadcastBytes(s, bytes);
   const one = String(shown || '').replace(/[\r\n]+/g, ' ').trim();
   if (one) serialQueueLog(s, '[' + serialStamp() + '] ' + one + '\n', 'TX');
   if (sq.echo && shown !== false){
@@ -4377,7 +5713,7 @@ function serialSendText(s, text, opts){
     bytes.set(eol, body.length);
   }
   const shown = q.hex ? 'HEX ' + (src || '') : src;
-  return serialSendBytes(s, bytes, shown);
+  return serialSendBytes(s, bytes, shown, opts);
 }
 
  
@@ -4462,10 +5798,319 @@ if (el.btnSerialTimed){
 }
 if (el.serialTimedStart) el.serialTimedStart.addEventListener('click', startSerialTimed);
 if (el.serialTimedStop) el.serialTimedStop.addEventListener('click', ()=>stopSerialTimed(null, false));
+if (el.btnSerialLine){
+  el.btnSerialLine.addEventListener('click', ()=>{
+    if (!el.serialLinePop) return;
+    const show = el.serialLinePop.hidden;
+    el.serialLinePop.hidden = !show;
+    if (show && el.serialTimedPop) el.serialTimedPop.hidden = true;
+    updateSerialLineUI(active);
+  });
+}
+if (el.serialDtrToggle){
+  el.serialDtrToggle.addEventListener('click', ()=>{
+    const s = active;
+    const st = serialLineState(s || {});
+    const next = !st.dtr;
+    if (!serialLineSend({dtr: next})) return;
+    st.dtr = next;
+    updateSerialLineUI(s);
+  });
+}
+if (el.serialRtsToggle){
+  el.serialRtsToggle.addEventListener('click', ()=>{
+    const s = active;
+    const st = serialLineState(s || {});
+    const next = !st.rts;
+    if (!serialLineSend({rts: next})) return;
+    st.rts = next;
+    updateSerialLineUI(s);
+  });
+}
+if (el.serialBreakBtn){
+  el.serialBreakBtn.addEventListener('click', ()=>{
+    if (!serialLineSend({break: true})) return;
+    el.serialBreakBtn.classList.add('on');
+    setTimeout(()=>el.serialBreakBtn.classList.remove('on'), 220);
+  });
+}
 document.addEventListener('pointerdown', (e)=>{
   if (!el.serialTimedPop || el.serialTimedPop.hidden) return;
   if (e.target.closest && e.target.closest('.serial-timed-wrap')) return;
   closeSerialTimedPop();
+});
+document.addEventListener('pointerdown', (e)=>{
+  if (!el.serialLinePop || el.serialLinePop.hidden) return;
+  if (e.target.closest && e.target.closest('.serial-line-wrap')) return;
+  el.serialLinePop.hidden = true;
+  updateSerialLineUI(active);
+});
+const btnSerialPauseEl = $('btnSerialPause');
+if (btnSerialPauseEl) btnSerialPauseEl.addEventListener('click', ()=>{
+  const s = active && active.kind === 'serial' ? active : null;
+  if (s) toggleSerialPause(s);
+});
+const btnSerialPanePauseEl = $('btnSerialPanePause');
+if (btnSerialPanePauseEl) btnSerialPanePauseEl.addEventListener('click', ()=>{
+  const s = active && active.serialView && active.serialPane ? active.serialPane : null;
+  if (s) toggleSerialPause(s);
+});
+function serialProtoTarget(){
+  if (active && active.kind === 'serial') return active;
+  if (active && active.serialView && active.serialPane) return active.serialPane;
+  return null;
+}
+const SERIAL_PROTO_LABEL = { xmodem_send:'XMODEM 发送', xmodem_recv:'XMODEM 接收', ymodem_send:'YMODEM 发送', ymodem_recv:'YMODEM 接收', modbus:'Modbus RTU', modbus_rtu:'Modbus RTU' };
+function serialProtoModeHint(){
+  const modeEl = $('protoMode');
+  if (!modeEl) return;
+  const mode = modeEl.value;
+  const fileRow = $('protoFileRow'), dirRow = $('protoDirRow'), mb = $('protoModbus');
+  if (fileRow) fileRow.hidden = !(mode === 'xmodem_send' || mode === 'ymodem_send');
+  if (dirRow) dirRow.hidden = !(mode === 'xmodem_recv' || mode === 'ymodem_recv');
+  if (mb) mb.hidden = mode !== 'modbus';
+}
+function updateSerialProtoUI(s){
+  const st = $('protoState');
+  const p = s && s.serialProto;
+  const running = !!(p && p.state === 'running');
+  if (st){
+    st.textContent = running ? '运行中' : p && p.state === 'done' ? '完成' : p && p.state === 'error' ? '失败' : p && p.state === 'canceled' ? '已取消' : '空闲';
+    st.classList.toggle('on', running);
+  }
+  const btn = $('btnSerialProto');
+  if (btn) btn.classList.toggle('on', running);
+  const start = $('protoStart'), cancel = $('protoCancelBtn');
+  if (start) start.disabled = running;
+  if (cancel) cancel.disabled = !running;
+  const res = $('protoResult');
+  if (res){
+    if (p && p.detail){ res.hidden = false; res.textContent = p.detail; }
+    else { res.hidden = true; res.textContent = ''; }
+  }
+}
+function onSerialProto(s, m){
+  if (!s) return;
+  const mode = m.mode || (s.serialProto && s.serialProto.mode) || '';
+  const label = SERIAL_PROTO_LABEL[mode] || mode || '串口协议';
+  const state = m.state || '';
+  if (state === 'progress'){
+    let detail = '';
+    if (m.total != null && m.total > 0){
+      const done = Number(m.done) || 0;
+      detail = fmtBytes(Math.min(done, m.total)) + ' / ' + fmtBytes(m.total) + ' · ' + Math.round(Math.min(done, m.total) / m.total * 100) + '%';
+    } else if (m.blocks != null){
+      detail = '已传输 ' + m.blocks + ' 块' + (m.done != null ? ' · ' + fmtBytes(Number(m.done) || 0) : '');
+    } else if (m.done != null){
+      detail = fmtBytes(Number(m.done) || 0);
+    }
+    if (m.name) detail = m.name + (detail ? ' · ' + detail : '');
+    if (m.files != null) detail = '已接收 ' + m.files + ' 个文件' + (detail ? ' · ' + detail : '');
+    if (m.msg) detail = (detail ? detail + '\n' : '') + m.msg;
+    if (m.request) detail += '\n请求: ' + m.request;
+    s.serialProto = { state:'running', mode, detail, msg:m.msg || '' };
+    updateSerialProtoUI(s);
+    return;
+  }
+  if (state === 'done'){
+    const lines = [label + ' 完成'];
+    if (m.msg && m.msg !== '协议传输完成') lines.push(m.msg);
+    if (m.name && m.file) lines.push('文件: ' + m.file + ' (' + m.name + ')');
+    else if (m.file) lines.push('文件: ' + m.file);
+    if (m.size != null) lines.push('大小: ' + fmtBytes(Number(m.size) || 0) + ' (' + m.size + ' 字节)');
+    if (m.blocks != null) lines.push('块数: ' + m.blocks);
+    if (m.dir) lines.push('目录: ' + m.dir);
+    if (Array.isArray(m.files) && m.files.length) lines.push('文件:\n  ' + m.files.join('\n  '));
+    if (m.count != null) lines.push('数量: ' + m.count);
+    if (m.request) lines.push('请求: ' + m.request);
+    if (m.response) lines.push('响应: ' + m.response);
+    if (Array.isArray(m.registers) && m.registers.length) lines.push('寄存器: ' + m.registers.join(', '));
+    if (Array.isArray(m.bits) && m.bits.length){
+      const base = Number(m.address) || 0;
+      lines.push('位: ' + m.bits.map((b, i)=>((base + i) + '=' + (b ? 1 : 0))).join(', '));
+    }
+    if (m.value != null) lines.push('值: ' + m.value + ' (0x' + Number(m.value).toString(16).toUpperCase() + ')');
+    if (m.written != null) lines.push('写入: ' + m.written);
+    s.serialProto = { state:'done', mode, detail:lines.join('\n'), msg:m.msg || '协议传输完成' };
+    updateSerialProtoUI(s);
+    toast(label + ' 完成', 'ok');
+    return;
+  }
+  if (state === 'canceled'){
+    s.serialProto = { state:'canceled', mode, detail:label + ' 已取消', msg:m.msg || '' };
+    updateSerialProtoUI(s);
+    toast(m.msg || '已取消协议操作', 'ok');
+    return;
+  }
+  if (state === 'error'){
+    s.serialProto = { state:'error', mode, detail:label + ' 失败\n' + (m.msg || '未知错误'), msg:m.msg || '' };
+    updateSerialProtoUI(s);
+    toast(m.msg || '协议操作失败', 'err');
+  }
+}
+const btnSerialProtoEl = $('btnSerialProto');
+if (btnSerialProtoEl) btnSerialProtoEl.addEventListener('click', ()=>{
+  const pop = $('serialProtoPop');
+  if (!pop) return;
+  const show = pop.hidden;
+  pop.hidden = !show;
+  if (show){
+    if (el.serialTimedPop) el.serialTimedPop.hidden = true;
+    if (el.serialLinePop) el.serialLinePop.hidden = true;
+    serialProtoModeHint();
+    updateSerialProtoUI(serialProtoTarget());
+  }
+  btnSerialProtoEl.classList.toggle('on', !show || !!(serialProtoTarget() && serialProtoTarget().serialProto && serialProtoTarget().serialProto.state === 'running'));
+});
+const protoModeEl = $('protoMode');
+if (protoModeEl) protoModeEl.addEventListener('change', serialProtoModeHint);
+if ($('protoFilePick')) $('protoFilePick').addEventListener('click', async ()=>{
+  const p = await pickLocalFile($('protoFile').value.trim());
+  if (p) $('protoFile').value = p;
+});
+if ($('protoDirPick')) $('protoDirPick').addEventListener('click', ()=>pickFolderInto($('protoDir'), $('protoDirPick')));
+if ($('protoStart')) $('protoStart').addEventListener('click', ()=>{
+  const s = serialProtoTarget();
+  if (!s || s.kind !== 'serial'){ toast('请先打开串口会话', 'err'); return; }
+  if (s.mode !== 'live'){ toast('请先连接串口', 'err'); return; }
+  const mode = ($('protoMode') && $('protoMode').value) || '';
+  if (!mode) return;
+  const payload = { t:'serial_proto', mode };
+  if (mode === 'xmodem_send' || mode === 'ymodem_send'){
+    const file = ($('protoFile').value || '').trim();
+    if (!file){ toast('请选择要发送的文件', 'err'); $('protoFile').focus(); return; }
+    payload.file = file;
+  } else if (mode === 'xmodem_recv' || mode === 'ymodem_recv'){
+    const dir = ($('protoDir').value || '').trim();
+    if (dir) payload.dir = dir;
+  } else if (mode === 'modbus'){
+    payload.unit = parseInt($('protoUnit').value, 10) || 1;
+    payload.function = $('protoFunc').value;
+    payload.address = parseInt($('protoAddr').value, 10) || 0;
+    payload.count = parseInt($('protoCount').value, 10) || 1;
+    payload.timeout = parseInt($('protoTimeout').value, 10) || 800;
+    payload.values = ($('protoValues').value || '').trim();
+  }
+  if (!wsSend(s, payload)){ toast('串口连接未就绪', 'err'); return; }
+  s.serialProto = { state:'running', mode, detail:'正在执行 ' + (SERIAL_PROTO_LABEL[mode] || mode) + '…', msg:'' };
+  updateSerialProtoUI(s);
+});
+if ($('protoCancelBtn')) $('protoCancelBtn').addEventListener('click', ()=>{
+  const s = serialProtoTarget();
+  if (!s || !wsSend(s, {t:'serial_proto_cancel'})){ toast('串口连接未就绪', 'err'); return; }
+});
+document.addEventListener('pointerdown', (e)=>{
+  const pop = $('serialProtoPop');
+  if (!pop || pop.hidden) return;
+  if (e.target.closest && e.target.closest('#serialProtoWrap')) return;
+  pop.hidden = true;
+  updateSerialProtoUI(serialProtoTarget());
+});
+function allSerialSessions(){
+  const arr = [];
+  sessions.forEach(s=>{
+    if (s.kind === 'serial') arr.push(s);
+    if (s.serialPane) arr.push(s.serialPane);
+  });
+  return arr;
+}
+function serialSessionPort(s){
+  return String((s && s.kind === 'serial' ? ((s.serial && s.serial.port) || s.host || '') : '')).trim().toUpperCase();
+}
+function serialMonSessionById(id){
+  return allSerialSessions().find(x=>x && x.id === id) || null;
+}
+function serialMonitorRow(it, s){
+  const port = String(it.port || it.name || '');
+  const live = !!(s && s.mode === 'live');
+  const cfg = s ? serialCfgText(s) : '';
+  const meta = [it.product, it.vid && it.pid ? ('VID:PID ' + it.vid + ':' + it.pid) : '', cfg].filter(Boolean).join(' · ') || '串口设备';
+  const state = live ? '已连接' : (s && s.mode === 'connecting' ? '连接中' : (s ? '已关闭' : '未打开'));
+  const stats = s ? ('RX ' + fmtBytes(s.rx || 0) + ' · TX ' + fmtBytes(s.tx || 0)) : '';
+  const last = s && s.serialLastLine ? s.serialLastLine : '—';
+  let action = '';
+  if (s && (live || s.mode === 'connecting')) action = `<button class="mini-btn" type="button" data-mon-focus="${esc(s.id)}">${s.pane ? '查看' : '切换'}</button>`;
+  else action = `<button class="mini-btn" type="button" data-mon-open="${esc(port)}">打开</button>`;
+  return `<div class="serial-mon-item${live ? ' on' : ''}" data-port="${esc(port)}">
+    <div class="serial-mon-line"><span class="serial-mon-port">${esc(port || 'COM')}</span><span class="serial-mon-state${live ? ' on' : ''}">${esc(state)}</span><span class="serial-mon-meta" title="${esc(meta)}">${esc(meta)}</span>${action}</div>
+    <div class="serial-mon-line"><span class="serial-mon-last" title="${esc(last)}">${esc(last)}</span><span class="serial-mon-meta" style="flex:0 0 auto">${esc(stats)}</span></div>
+  </div>`;
+}
+async function refreshSerialMonitor(){
+  const modal = $('serialMonitorModal'), listEl = $('serialMonList'), hint = $('serialMonHint');
+  if (!modal || modal.hidden || !listEl) return;
+  let j = {};
+  try {
+    const r = await fetch('/serial/ports', {cache:'no-store'});
+    j = await r.json();
+  } catch(e){}
+  const items = Array.isArray(j.items) ? j.items : ((j.ports || []).map(p=>({port:p, name:p})));
+  const ss = allSerialSessions();
+  const liveCount = ss.filter(s=>s.mode === 'live').length;
+  if (hint) hint.textContent = '本机串口 ' + items.length + ' 个 · 已打开会话 ' + liveCount + ' 个' + (j.logDir ? ' · 日志目录 ' + j.logDir : '');
+  if (!items.length && !ss.length){ listEl.innerHTML = '<div class="ssh-fwd-empty">未发现本机串口</div>'; return; }
+  const rows = [];
+  const seen = new Set();
+  items.forEach(it=>{
+    const k = String(it.port || it.name || '').trim().toUpperCase();
+    const s = ss.find(x=>x.mode === 'live' && serialSessionPort(x) === k) || ss.find(x=>serialSessionPort(x) === k) || null;
+    if (s) seen.add(s.id);
+    rows.push(serialMonitorRow(it, s));
+  });
+  ss.forEach(s=>{
+    if (seen.has(s.id)) return;
+    const k = serialSessionPort(s);
+    if (k && items.some(it=>String(it.port || it.name || '').trim().toUpperCase() === k)) return;
+    rows.push(serialMonitorRow({port:k || 'COM', name:k || 'COM'}, s));
+  });
+  listEl.innerHTML = rows.join('');
+}
+let serialMonTimer = 0;
+function stopSerialMonitor(){
+  if (serialMonTimer){ clearInterval(serialMonTimer); serialMonTimer = 0; }
+}
+function openSerialMonitor(){
+  const modal = $('serialMonitorModal');
+  if (!modal) return;
+  popShow(modal);
+  refreshSerialMonitor();
+  stopSerialMonitor();
+  serialMonTimer = setInterval(refreshSerialMonitor, 1200);
+}
+function closeSerialMonitor(){
+  stopSerialMonitor();
+  const modal = $('serialMonitorModal');
+  if (modal) popHide(modal);
+}
+const btnSerialMonitorEl = $('btnSerialMonitor');
+if (btnSerialMonitorEl) btnSerialMonitorEl.addEventListener('click', openSerialMonitor);
+if ($('serialMonRefresh')) $('serialMonRefresh').addEventListener('click', refreshSerialMonitor);
+if ($('serialMonClose')) $('serialMonClose').addEventListener('click', closeSerialMonitor);
+if ($('serialMonitorX')) $('serialMonitorX').addEventListener('click', closeSerialMonitor);
+if ($('serialMonitorModal')) $('serialMonitorModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('serialMonitorModal')) closeSerialMonitor();
+});
+if ($('serialMonList')) $('serialMonList').addEventListener('click', (e)=>{
+  const focusBtn = e.target.closest('[data-mon-focus]');
+  if (focusBtn){
+    const s = serialMonSessionById(focusBtn.dataset.monFocus);
+    if (!s) return;
+    closeSerialMonitor();
+    if (s.pane && s.owner){
+      const owner = s.owner;
+      activateSession(owner);
+      if (!owner.serialView) toggleSerialView(owner, true);
+    } else {
+      activateSession(s);
+    }
+    return;
+  }
+  const openBtn = e.target.closest('[data-mon-open]');
+  if (openBtn){
+    const port = openBtn.dataset.monOpen || '';
+    closeSerialMonitor();
+    if (port) openSerialDiscovered(port);
+  }
 });
 function serialSendFromBar(s){
   if (!s || s.kind !== 'serial') return;
@@ -4999,6 +6644,7 @@ function toggleSerialConnection(){
   if (s.serialRestartTimer){ clearTimeout(s.serialRestartTimer); s.serialRestartTimer = null; }
   s.serialRestartSeq = (s.serialRestartSeq || 0) + 1;
   if (s.mode === 'live' || s.mode === 'connecting'){
+    resetSerialPause(s);
     s.serialManualStop = true;
     s.serialAutoRetry = false;
     cancelSerialReconnect(s);
@@ -5010,7 +6656,7 @@ function toggleSerialConnection(){
       try { old.close(); } catch(e){}
     }
     setMode(s, 'idle', '串口已关闭');
-    try { s.term.write('\r\n\x1b[2m— 串口已关闭 —\x1b[0m\r\n'); } catch(e){}
+    try { s.term.write('\r\n\x1b[2m' + trUi('— 串口已关闭 —') + '\x1b[0m\r\n'); } catch(e){}
     s.serialLineStart = true;
     return;
   }
@@ -5283,7 +6929,7 @@ function scheduleSerialReconnect(s){
     if (present){
       s.serialRetryWaiting = false;
       setMode(s, 'connecting', '检测到 ' + (s.host || '串口') + '，正在自动重连');
-      try { s.term.write('\r\n\x1b[32m● 检测到 ' + esc(s.host) + '，正在自动重连…\x1b[0m\r\n'); } catch(e){}
+      try { s.term.write('\r\n\x1b[32m' + trUi('● 检测到') + esc(s.host) + trUi('，正在自动重连…') + '\x1b[0m\r\n'); } catch(e){}
       openWS(s, serialOpenPayload(s));
       return;
     }
@@ -5331,21 +6977,21 @@ function termReconnectNotice(s, text){
 function termShowDisconnected(s){
   if (!s || s.disconnectedNotified) return;
   s.disconnectedNotified = true;
-  termReconnectNotice(s, '\x1b[33m\x1b[1m连接已断开\x1b[0m');
-  termReconnectNotice(s, '\x1b[2m3 秒后自动重新连接 ...\x1b[0m');
+  termReconnectNotice(s, '\x1b[33m\x1b[1m' + trUi('连接已断开') + '\x1b[0m');
+  termReconnectNotice(s, '\x1b[2m' + trUi('3 秒后自动重新连接 ...') + '\x1b[0m');
 }
 function termShowRetrying(s){
   if (!s || s.retryingNotified) return;
   s.retryingNotified = true;
-  termReconnectNotice(s, '\x1b[2m正在重连 ...\x1b[0m');
+  termReconnectNotice(s, '\x1b[2m' + trUi('正在重连 ...') + '\x1b[0m');
 }
 function finishReconnect(s){
   if (!s) return;
   s.sessionEnded = true;
   if (!s.sessionEndedNotified){
     s.sessionEndedNotified = true;
-    termReconnectNotice(s, '\x1b[33m\x1b[1m会话已结束\x1b[0m');
-    termReconnectNotice(s, '\x1b[32m按任意键重新连接\x1b[0m');
+    termReconnectNotice(s, '\x1b[33m\x1b[1m' + trUi('会话已结束') + '\x1b[0m');
+    termReconnectNotice(s, '\x1b[32m' + trUi('按任意键重新连接') + '\x1b[0m');
   }
   setMode(s, 'error', '会话已结束');
 }
@@ -5362,6 +7008,14 @@ function buildReconnectPayload(s){
     payload.proxyport = px.port;
     payload.proxyuser = px.user;
     payload.proxypass = px.pass;
+  }
+  const j = normalizeJump(s.jump);
+  if (j){
+    payload.jumphost = j.host;
+    payload.jumpport = j.port;
+    payload.jumpuser = j.user;
+    payload.jumppass = j.pass;
+    payload.jumpkey = j.key;
   }
   return payload;
 }
@@ -5408,7 +7062,7 @@ function retryLostSession(s){
     s.sessionEnded = true;
     s.reconPending = true;
     setMode(s, 'error', '重新连接失败：代理配置不完整');
-    termReconnectNotice(s, '\x1b[31m重新连接失败：代理配置不完整\x1b[0m');
+    termReconnectNotice(s, '\x1b[31m' + trUi('重新连接失败：代理配置不完整') + '\x1b[0m');
     return;
   }
   try { if (s.ws) s.ws.close(); } catch(e){}
@@ -5576,7 +7230,7 @@ function duplicateSession(s){
   if (sessions.length >= 8){ toast('同时最多 8 个会话', 'err'); return; }
   const copy = newSession({
     host:s.host, port:s.port || 22, user:s.user, pass:s.pass || '',
-    keyPath:s.keyPath || '', proxy:!!s.proxy, note:s.note || ''
+    keyPath:s.keyPath || '', proxy:!!s.proxy, note:s.note || '', jump:s.jump || null
   });
    
   el.fHost.value = s.host;
@@ -5606,6 +7260,7 @@ function doConnect(target, opts){
   if (sessions.length >= 8 && !target){ toast('同时最多 8 个会话', 'err'); return; }
 
   const useProxy = connectProxy;
+  const jump = normalizeJump(connectJump);
   const note = pendingSessionNote;
   const presetIdx = pendingPresetIndex;
   pendingSessionNote = '';
@@ -5634,6 +7289,7 @@ function doConnect(target, opts){
     target.pass = el.fPass.value;
     target.keyPath = keyPath;
     target.proxy = useProxy;
+    target.jump = jump;
     target.presetIndex = presetIdx;
     target.note = note;
     target.label = target.user + '@' + target.host;
@@ -5659,12 +7315,13 @@ function doConnect(target, opts){
     s.host = host; s.port = port; s.user = user;
     s.pass = el.fPass.value; s.keyPath = keyPath;
     s.proxy = useProxy;
+    s.jump = jump;
     s.presetIndex = presetIdx;
     s.liveOnce = false;
     s.label = s.user + '@' + s.host;
     s.note = note;
   } else {
-    s = newSession({host, port, user, pass:el.fPass.value, keyPath:keyPath, proxy:useProxy, note});
+    s = newSession({host, port, user, pass:el.fPass.value, keyPath:keyPath, proxy:useProxy, note, jump});
     s.presetIndex = presetIdx;
     s.liveOnce = false;
   }
@@ -5680,12 +7337,19 @@ function doConnect(target, opts){
     payload.proxyuser = px.user;
     payload.proxypass = px.pass;
   }
+  if (jump){
+    payload.jumphost = jump.host;
+    payload.jumpport = jump.port;
+    payload.jumpuser = jump.user;
+    payload.jumppass = jump.pass;
+    payload.jumpkey = jump.key;
+  }
   openWS(s, payload);
   s.connectedAt = Date.now();
    
   if (!temp){
     savePreset({host, port, user, pass:el.fPass.value, key:keyPath,
-      auth:(keyPath && !el.fPass.value) ? 'key' : 'password', proxy:useProxy});
+      auth:(keyPath && !el.fPass.value) ? 'key' : 'password', proxy:useProxy, jump});
   }
 }
 
@@ -5718,7 +7382,7 @@ function disconnectSessionKeepTab(s){
     try { if (ws.readyState === 1) ws.send(JSON.stringify({t:'disconnect'})); } catch(e){}
     try { ws.close(); } catch(e){}
   }
-  termReconnectNotice(s, '\x1b[2m── 已断开 · 标签已保留 ──\x1b[0m');
+  termReconnectNotice(s, '\x1b[2m' + trUi('── 已断开 · 标签已保留 ──') + '\x1b[0m');
   setMode(s, 'idle', '已断开 · 标签已保留');
   connClose();
   if (s === active) updateButtons();
@@ -5964,6 +7628,130 @@ el.fPort.addEventListener('input', syncActiveSaveState);
 el.fUser.addEventListener('input', syncActiveSaveState);
 el.fPass.addEventListener('input', syncActiveSaveState);
 el.btnSaveSession.addEventListener('click', saveActiveCard);
+function renderSshFwds(){
+  const box = $('sshFwdList');
+  if (!box) return;
+  const s = active;
+  if (!s || s.kind === 'serial'){
+    box.innerHTML = '<div class="ssh-fwd-empty">当前没有 SSH 会话</div>';
+    return;
+  }
+  const list = Object.values(s.fwds || {});
+  if (!list.length){
+    box.innerHTML = '<div class="ssh-fwd-empty">暂无转发规则</div>';
+    return;
+  }
+  const label = (st)=> st === 'listening' ? '运行中' : st === 'error' ? '失败' : st === 'starting' ? '启动中' : st === 'stopping' ? '停止中' : '已停止';
+  box.innerHTML = list.map((f)=>{
+    const cls = f.state === 'listening' ? 'on' : f.state === 'error' ? 'err' : '';
+    const tag = f.mode === 'remote' ? '远程 ' : f.mode === 'dynamic' ? 'SOCKS5 ' : '';
+    const route = tag + (f.listen || '') + ' → ' + (f.target || '');
+    return '<div class="ssh-fwd-item ' + cls + '">' +
+      '<span class="ssh-fwd-route" title="' + esc(route) + '">' + esc(route) + '</span>' +
+      '<span class="ssh-fwd-state">' + label(f.state) + '</span>' +
+      '<span class="ssh-fwd-msg" title="' + esc(f.msg || '') + '">' + esc(f.msg || '') + '</span>' +
+      '<button class="mini-btn" data-fwd-stop="' + esc(f.id) + '" type="button">停止</button>' +
+      '</div>';
+  }).join('');
+}
+function syncSshFwdMode(){
+  const mode = ($('sshFwdMode') && $('sshFwdMode').value) || 'local';
+  if ($('sshFwdLocalForm')) $('sshFwdLocalForm').hidden = mode !== 'local';
+  if ($('sshFwdRemoteForm')) $('sshFwdRemoteForm').hidden = mode !== 'remote';
+  if ($('sshFwdDynamicForm')) $('sshFwdDynamicForm').hidden = mode !== 'dynamic';
+  if ($('sshFwdHint')){
+    $('sshFwdHint').textContent = mode === 'remote'
+      ? '在远程主机监听端口，把连入的流量转发回本机目标端口（等效 ssh -R）。'
+      : mode === 'dynamic'
+        ? '在本机监听 SOCKS5 代理端口，所有流量经当前 SSH 连接动态转发（等效 ssh -D）。'
+        : '将本机 127.0.0.1:本地端口 的流量通过当前 SSH 连接转发到目标主机端口（等效 ssh -L）。';
+  }
+}
+function openSshFwdModal(){
+  const s = active;
+  if (!s || s.kind === 'serial'){ toast('当前没有 SSH 会话', 'err'); return; }
+  if (s.mode !== 'live'){ toast('请先连接 SSH 后再设置端口转发', 'err'); return; }
+  $('sshFwdModal').hidden = false;
+  syncSshFwdMode();
+  renderSshFwds();
+  setTimeout(()=>{
+    const mode = ($('sshFwdMode') && $('sshFwdMode').value) || 'local';
+    const inp = mode === 'remote' ? $('sshFwdRemotePort') : mode === 'dynamic' ? $('sshFwdDynamicPort') : $('sshFwdLocal');
+    if (inp) inp.focus();
+  }, 30);
+}
+function closeSshFwdModal(){ if ($('sshFwdModal')) $('sshFwdModal').hidden = true; }
+function startSshFwd(){
+  const s = active;
+  if (!s || s.kind === 'serial' || s.mode !== 'live'){ toast('SSH 会话未连接', 'err'); return; }
+  const mode = ($('sshFwdMode') && $('sshFwdMode').value) || 'local';
+  let bindHost = '127.0.0.1', listenPort = 0, host = '127.0.0.1', targetPort = 0;
+  if (mode === 'remote'){
+    bindHost = ($('sshFwdRemoteBind').value || '').trim() || '127.0.0.1';
+    listenPort = Number(($('sshFwdRemotePort').value || '').trim());
+    host = ($('sshFwdRemoteTargetHost').value || '').trim() || '127.0.0.1';
+    targetPort = Number(($('sshFwdRemoteTargetPort').value || '').trim());
+    if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535){ toast('请输入有效的远程监听端口', 'err'); $('sshFwdRemotePort').focus(); return; }
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535){ toast('请输入有效的本机目标端口', 'err'); $('sshFwdRemoteTargetPort').focus(); return; }
+  } else if (mode === 'dynamic'){
+    listenPort = Number(($('sshFwdDynamicPort').value || '').trim());
+    if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535){ toast('请输入有效的 SOCKS5 端口', 'err'); $('sshFwdDynamicPort').focus(); return; }
+  } else {
+    listenPort = Number(($('sshFwdLocal').value || '').trim());
+    host = ($('sshFwdHost').value || '').trim() || '127.0.0.1';
+    targetPort = Number(($('sshFwdPort').value || '').trim());
+    if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535){ toast('请输入有效的本地端口', 'err'); $('sshFwdLocal').focus(); return; }
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535){ toast('请输入有效的目标端口', 'err'); $('sshFwdPort').focus(); return; }
+  }
+  const id = 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  if (!s.fwds) s.fwds = {};
+  const listenText = (mode === 'remote' ? bindHost : '127.0.0.1') + ':' + listenPort;
+  const targetText = mode === 'dynamic' ? 'SOCKS5' : host + ':' + targetPort;
+  s.fwds[id] = { id, state:'starting', mode, listen:listenText, target:targetText, msg:'正在启动…' };
+  renderSshFwds();
+  const payload = { t:'fwd_start', id, mode, bind_host: bindHost, listen_port: listenPort, target_host: host, target_port: targetPort };
+  if (!wsSend(s, payload)) toast('连接已断开', 'err');
+  if (mode === 'remote'){
+    $('sshFwdRemotePort').value = '';
+    $('sshFwdRemoteTargetPort').value = '';
+  } else if (mode === 'dynamic'){
+    $('sshFwdDynamicPort').value = '';
+  } else {
+    $('sshFwdLocal').value = '';
+    $('sshFwdPort').value = '';
+  }
+}
+function stopSshFwd(id){
+  const s = active;
+  if (!s || s.kind === 'serial') return;
+  if (s.fwds && s.fwds[id]){
+    s.fwds[id].state = 'stopping';
+    s.fwds[id].msg = '正在停止…';
+    renderSshFwds();
+  }
+  wsSend(s, { t:'fwd_stop', id });
+}
+if ($('btnSshFwd')) $('btnSshFwd').addEventListener('click', openSshFwdModal);
+if ($('sshFwdX')) $('sshFwdX').addEventListener('click', closeSshFwdModal);
+if ($('sshFwdStart')) $('sshFwdStart').addEventListener('click', startSshFwd);
+if ($('sshFwdModal')) $('sshFwdModal').addEventListener('mousedown', (e)=>{ if (e.target === $('sshFwdModal')) closeSshFwdModal(); });
+if ($('sshFwdList')) $('sshFwdList').addEventListener('click', (e)=>{
+  const b = e.target.closest('[data-fwd-stop]');
+  if (b) stopSshFwd(b.dataset.fwdStop);
+});
+if ($('sshFwdMode')) $('sshFwdMode').addEventListener('change', ()=>{
+  syncSshFwdMode();
+  const mode = $('sshFwdMode').value || 'local';
+  const inp = mode === 'remote' ? $('sshFwdRemotePort') : mode === 'dynamic' ? $('sshFwdDynamicPort') : $('sshFwdLocal');
+  if (inp) inp.focus();
+});
+['sshFwdLocal','sshFwdHost','sshFwdPort','sshFwdRemoteBind','sshFwdRemotePort','sshFwdRemoteTargetHost','sshFwdRemoteTargetPort','sshFwdDynamicPort'].forEach((id)=>{
+  const inp = $(id);
+  if (inp) inp.addEventListener('keydown', (e)=>{ if (e.key === 'Enter'){ e.preventDefault(); startSshFwd(); } });
+});
+document.addEventListener('keydown', (e)=>{
+  if (e.key === 'Escape' && $('sshFwdModal') && !$('sshFwdModal').hidden) closeSshFwdModal();
+});
 
  
 const MAX_PRESETS = 30;
@@ -5974,6 +7762,7 @@ let sessAutoConnect = false;
 let sessMode = 'ssh';
 let sessSerialEditId = null;
 let connectProxy = false;
+let connectJump = {host:'',port:22,user:'',pass:'',key:''};
 let pendingSessionNote = '';
 let pendingPresetIndex = -1;
 let connFailPresetIndex = -1;
@@ -6215,7 +8004,19 @@ function bindQuickScripts(){
     hideTermPops();
     runScriptNow(row.dataset.qsid);
   });
-}function normalizePreset(p){
+}function normalizeJump(j){
+  if (!j) return null;
+  const host = String(j.host || '').trim();
+  if (!host) return null;
+  return {
+    host,
+    port: Math.min(65535, Math.max(1, parseInt(j.port, 10) || 22)),
+    user: String(j.user || '').trim(),
+    pass: String(j.pass || ''),
+    key: String(j.key || j.keyPath || '')
+  };
+}
+function normalizePreset(p){
   if (!p || !p.host) return null;
   const host = String(p.host).trim();
   if (!host) return null;
@@ -6235,6 +8036,7 @@ function bindQuickScripts(){
     key,
     auth: (p.auth === 'key' || (!pass && key)) ? 'key' : 'password',
     proxy: !!p.proxy,
+    jump: normalizeJump(p.jump),
     remember: p.remember !== false,
     addedAt: +p.addedAt || 0,
     lastOpenedAt: +p.lastOpenedAt || 0
@@ -6792,7 +8594,7 @@ setInterval(()=>{
  
 function loadSerialProfiles(){
   try {
-    if (!localStorage.getItem('sshlink.serial.tsDefault')){
+    if (!localStorage.getItem('sshlink.serial.tsDefault2')){
       const raw = JSON.parse(localStorage.getItem('sshlink.serial.profiles') || '[]');
       if (Array.isArray(raw)){
         raw.forEach(q=>{ if (q && q.port) q.timestamp = true; });
@@ -6804,6 +8606,7 @@ function loadSerialProfiles(){
         localStorage.setItem('sshlink.serial.last', JSON.stringify(last));
       }
       localStorage.setItem('sshlink.serial.tsDefault', '1');
+      localStorage.setItem('sshlink.serial.tsDefault2', '1');
     }
   } catch(e){}
   try {
@@ -7368,6 +9171,7 @@ function fillPreset(p){
   el.fPass.value = p.pass || '';
   keyPath = p.key || '';
   connectProxy = !!p.proxy;
+  connectJump = normalizeJump(p.jump) || {host:'',port:22,user:'',pass:'',key:''};
   loadPresets();
 }
 function persistPresets(list){
@@ -7410,6 +9214,7 @@ function saveActiveCard(){
     auth:(key && !pass) ? 'key' : 'password',
     note:(s.note || (old && old.note) || ''),
     proxy:!!s.proxy,
+    jump:normalizeJump(connectJump) || null,
     remember: old ? old.remember !== false : true
   }));
   if (!p){ toast('保存失败：会话信息不完整', 'err'); return; }
@@ -8286,7 +10091,7 @@ function serialQuickTip(){
   return '单击发送：' + label + '\n长按进入预设命令设置';
 }
 function updateSerialQuickTip(){
-  if (el.btnSerialQuick) el.btnSerialQuick.title = serialQuickTip();
+  if (el.btnSerialQuick) setOlTip(el.btnSerialQuick, serialQuickTip());
 }
 function runSerialQuick(){
   const list = serialQuickList();
@@ -8510,6 +10315,7 @@ function switchSerialPortInTab(s, cfg){
   if (s.term){ try { s.term.reset(); s.term.clear(); } catch(e){} }
   s.serialLineStart = true;
   s.serialHlState = {list:[]};
+  resetSerialPretty(s);
   updateSerialBar(s);
   renderTabs();
   markSerialLeftCurrent(port);
@@ -9630,7 +11436,7 @@ function createCmdRow(item, idx){
     `<span class="qc-cmd">${esc(item.cmd)}</span>` +
     `<span class="qc-actions"><button class="qc-icon qc-edit" type="button" title="编辑备注与命令">${QC_EDIT_SVG}</button>` +
     `<button class="qc-icon qc-del" type="button" title="删除">${QC_DEL_SVG}</button></span>`;
-  chip.title = note ? `${item.cmd}\n${note}` : item.cmd;
+  setOlTip(chip, note ? `${item.cmd}\n${note}` : item.cmd);
   chip.addEventListener('click', (e)=>{
     if (e.target.closest('.qc-edit')){
       e.stopPropagation();
@@ -9758,6 +11564,7 @@ function runCommand(cmd, chip){
     wsSend(s, {t:'in', d: line + '\n'});
     s.tx += line.length + 1;
     if (s === active) updateCounters(s);
+    syncBroadcastText(s, line + '\n');
     flash();
     return;
   }
@@ -9766,6 +11573,7 @@ function runCommand(cmd, chip){
   if (!cmd) return;
   pushCmdHistory(s, cmd);
   wsSend(s, {t:'cmd', line:cmd});
+  syncBroadcastText(s, cmd + '\r');
   flash();
   const m = /^cd\s+(\S+)/.exec(cmd);
   if (m && m[1].charAt(0) === '/') setTimeout(()=>{
@@ -9801,7 +11609,7 @@ function showHistory(s){
     chip.className = 'qc-chip';
     chip.innerHTML = `<span class="qc-idx">${String(i+1).padStart(2,'0')}</span>` +
       `<span class="qc-cmd">${esc(cmd)}</span>`;
-    chip.title = cmd;
+    setOlTip(chip, cmd);
     chip.addEventListener('click', ()=>{
       runCommand(cmd, chip);
       hideTermPops();
@@ -10489,14 +12297,63 @@ function clearFilesDom(){
 
 
 
-const UP_CHUNK = 2 * 1024 * 1024;    
+const UP_CHUNK = 512 * 1024;
+const XFER_LIMIT_CHUNK = 256 * 1024;
+const XFER_RATE_KEY = 'sshlink.xfer.rate';
+let xferPaceNext = 0;
+function xferRate(){
+  try {
+    const v = Number(localStorage.getItem(XFER_RATE_KEY) || 0);
+    return Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+  } catch(e){ return 0; }
+}
+function xferRateLabel(v){
+  if (!v) return '不限速';
+  if (v >= 1024 * 1024) return (Math.round(v / (1024 * 1024) * 10) / 10) + ' MB/s';
+  return Math.round(v / 1024) + ' KB/s';
+}
+async function xferPaceWait(bytes, tr, s){
+  const rate = xferRate();
+  if (!rate){ xferPaceNext = 0; return true; }
+  const now = performance.now();
+  const start = Math.max(now, xferPaceNext);
+  xferPaceNext = start + bytes / rate * 1000;
+  let wait = start - now;
+  while (wait > 0){
+    if (tr.canceled || tr.paused || s.closed) return false;
+    const nap = Math.min(wait, 40);
+    await new Promise(r=>setTimeout(r, nap));
+    wait -= nap;
+  }
+  return !(tr.canceled || tr.paused || s.closed);
+}
+function initXferLimit(){
+  const sel = $('xferLimit');
+  if (!sel) return;
+  let rate = xferRate();
+  const hasOpt = Array.from(sel.options).some(o=>Number(o.value) === rate);
+  if (!hasOpt){
+    rate = 0;
+    try { localStorage.setItem(XFER_RATE_KEY, '0'); } catch(e){}
+  }
+  sel.value = String(rate);
+  sel.addEventListener('change', ()=>{
+    const v = Math.max(0, Number(sel.value) || 0);
+    try { localStorage.setItem(XFER_RATE_KEY, String(v)); } catch(e){}
+    xferPaceNext = 0;
+    sessions.forEach(s=>{
+      if (s && s.kind === 'ssh' && s.mode === 'live') wsSend(s, {t:'setxferrate', rate:v});
+    });
+    toast(v ? ('SFTP 传输限速：' + xferRateLabel(v)) : 'SFTP 传输已取消限速', 'ok');
+  });
+}
+initXferLimit();
 let uploadConflictResolver = null;
 let pendingUploadDir = null;
 
  
 let xferPaintQueued = false;
 let xferSeq = 0;
-let uploadTempSeq = 0;
 
 function sessTransfers(s){
   if (!s) return [];
@@ -10518,7 +12375,8 @@ function beginTransfer(s, type, name, path, size){
     path:path || '', toPath:'', tmpPath:'', size:size || 0, status:'running', pct:0,
     ts:now, dir:'', local:'', msg:'', bytes:0, speed:0, avgSpeed:0,
     files:0, dirs:0,
-    startTs:now, bpTs:now, bpBytes:0, canceled:false
+    startTs:now, bpTs:now, bpBytes:0, canceled:false,
+    owner:s, resumable:false, paused:false, dest:'', destDir:'', srcFile:null, isDir:false, fileCount:0
   };
   const arr = sessTransfers(s);
   arr.unshift(t);
@@ -10558,8 +12416,23 @@ function finishTransfer(t, ok, extra){
   renderTransferHistory();
 }
 function finishDownloadByPath(s, path, ok, m){
-  const t = sessTransfers(s).find(x=>x.type === 'download' && x.path === path && x.status === 'running');
-  if (t) finishTransfer(t, ok, {dir:m && m.dir, local:m && m.local, msg:m && m.msg, size:m && m.size});
+  let t = null;
+  if (m && m.id) t = sessTransfers(s).find(x=>x.type === 'download' && x.id === m.id);
+  if (!t) t = sessTransfers(s).find(x=>x.type === 'download' && x.path === path && x.status === 'running');
+  if (!t) return null;
+  if (t.status === 'running'){
+    finishTransfer(t, ok, {dir:m && m.dir, local:m && m.local, msg:m && m.msg, size:m && m.size});
+    if (!ok && m){
+      t.resumable = !!m.resumable || !!m.canceled;
+      t.paused = !!(m.canceled || (m.msg && m.msg.indexOf('暂停') >= 0));
+      renderTransferHistory();
+    }
+  } else if (!ok && m && m.canceled){
+    t.resumable = true;
+    t.paused = true;
+    if (m.msg) t.msg = m.msg;
+    renderTransferHistory();
+  }
   return t;
 }
  
@@ -10568,6 +12441,10 @@ function abortSessionTransfers(s, reason){
   if (s.existsWaiters){
     for (const arr of s.existsWaiters.values()) arr.forEach(fn=>fn({ok:0, exists:0}));
     s.existsWaiters.clear();
+  }
+  if (s.statWaiters){
+    for (const arr of s.statWaiters.values()) arr.forEach(fn=>fn({ok:0, exists:0, size:0}));
+    s.statWaiters.clear();
   }
   if (s.promoteWaiters){
     for (const fn of s.promoteWaiters.values()) fn({ok:0, msg:'连接已断开'});
@@ -10584,6 +12461,7 @@ function abortSessionTransfers(s, reason){
     t.status = 'fail';
     t.msg = reason || '已中断';
     t.speed = 0;
+    if (t.type === 'download' || t.type === 'upload') t.resumable = true;
     n++;
   });
   if (n) renderTransferHistory();
@@ -10592,16 +12470,18 @@ function abortSessionTransfers(s, reason){
  
 function cancelTransfer(t){
   if (!t || t.status !== 'running') return;
+  const s = t.owner || active;
   t.canceled = true;
   t.status = 'fail';
-  t.msg = '已终止';
+  t.msg = '已暂停，可点击继续';
+  t.paused = true;
+  t.resumable = true;
   t.speed = 0;
-  const s = active;
   if (s && s.mode === 'live' && !s.closed){
-    wsSend(s, {t:'cancelxfer', kind:t.type, path:(t.type === 'upload' ? (t.tmpPath || t.path) : t.path)});
+    wsSend(s, {t:'cancelxfer', id:t.id, kind:t.type, path:(t.type === 'upload' ? (t.tmpPath || t.path) : t.path)});
   }
   renderTransferHistory();
-  toast(`已终止${t.type === 'upload' ? '上传' : '下载'}：${t.name}`, 'ok');
+  toast(`已暂停${t.type === 'upload' ? '上传' : '下载'}：${t.name}（可点击继续）`, 'ok');
 }
  
 function hideUploadBar(){}
@@ -10650,7 +12530,7 @@ function paintTransferHistory(){
     const state = t.status === 'running'
       ? (t.size > 0 ? (t.pct || 0) + '%' : (t.files ? t.files + '项' : '…'))
       : t.status === 'done' ? (['edit','props','rename'].includes(t.type) ? '完成' : '100%')
-      : (t.msg === '已终止' || t.msg === '已中断' || t.msg === '会话已关闭' ? t.msg : '失败');
+      : (t.paused ? '已暂停' : (t.msg === '已终止' || t.msg === '已中断' || t.msg === '会话已关闭' ? t.msg : '失败'));
     const cls = t.status === 'running' ? 'running' : (t.status === 'done' ? 'done' : 'fail');
     const clickable = t.type === 'download' && t.status === 'done';
     const spd = t.status === 'running'
@@ -10658,7 +12538,9 @@ function paintTransferHistory(){
       : (t.status === 'done' && t.avgSpeed > 0 ? fmtSpeed(t.avgSpeed) : '—');
     const canKill = t.type === 'upload' || t.type === 'download';
     const kill = (t.status === 'running' && canKill)
-      ? `<button type="button" class="xfer-row-kill" data-xfer-kill="${t.id}" title="终止该任务">✕</button>` : '';
+      ? `<button type="button" class="xfer-row-kill" data-xfer-kill="${t.id}" title="暂停该任务">✕</button>` : '';
+    const resume = (t.status === 'fail' && t.resumable && canKill)
+      ? `<button type="button" class="xfer-row-resume" data-xfer-resume="${t.id}" title="从断点继续">继续</button>` : '';
     const showPath = (t.type === 'upload' || t.type === 'download') && t.path;
     return `<div class="xfer-row ${t.type} ${cls}${clickable ? ' clickable' : ''}" data-xfer-id="${t.id}" title="${esc(t.msg || t.path || t.name)}">
       <span class="xfer-type">${xferLabel(t.type)}</span>
@@ -10666,7 +12548,7 @@ function paintTransferHistory(){
       ${showPath ? `<span class="xfer-path" title="${esc(t.path)}">${esc(t.path)}</span>` : ''}
       <span class="xfer-speed">${esc(spd)}</span>
       <span class="xfer-pct">${esc(state)}</span>
-      ${kill}
+      ${resume}${kill}
     </div>`;
   }).join('');
 }
@@ -10690,6 +12572,13 @@ async function openDownloadFolder(){
   openLocalDir(latestDownloadDir());
 }
 if (el.xferList) el.xferList.addEventListener('click', (e)=>{
+  const resume = e.target.closest('.xfer-row-resume');
+  if (resume){
+    e.stopPropagation();
+    const t = sessTransfers(active).find(x=>x.id === resume.dataset.xferResume);
+    if (t) resumeTransfer(t);
+    return;
+  }
   const kill = e.target.closest('.xfer-row-kill');
   if (!kill) return;
   e.stopPropagation();
@@ -10731,10 +12620,9 @@ function dirName(p){
   const i = String(p).lastIndexOf('/');
   return i <= 0 ? '/' : p.slice(0, i);
 }
-function uploadTempPath(dir){
-  uploadTempSeq++;
-  const nonce = Date.now().toString(36) + '-' + uploadTempSeq + '-' + Math.random().toString(36).slice(2, 7);
-  return joinPath(dir, `.sshlink-${nonce}.part`);
+function uploadStableTempPath(dir, name, size){
+  const safe = String(name || 'file').replace(/[^\w.\-]/g, '_').slice(-80) || 'file';
+  return joinPath(dir, `.onlylink-upload-${safe}-${Number(size) || 0}.part`);
 }
 function checkRemoteExists(s, path){
   return new Promise((res)=>{
@@ -10752,6 +12640,25 @@ function onExists(s, m){
   const arr = s.existsWaiters && s.existsWaiters.get(m.path);
   if (arr){
     s.existsWaiters.delete(m.path);
+    arr.forEach(fn=>fn(m));
+  }
+}
+function statRemote(s, path){
+  return new Promise((res)=>{
+    if (!s.statWaiters) s.statWaiters = new Map();
+    const arr = s.statWaiters.get(path) || [];
+    arr.push(res);
+    s.statWaiters.set(path, arr);
+    if (!wsSend(s, {t:'stat', path})){
+      s.statWaiters.delete(path);
+      res({ok:0, exists:0, size:0});
+    }
+  });
+}
+function onStat(s, m){
+  const arr = s.statWaiters && s.statWaiters.get(m.path);
+  if (arr){
+    s.statWaiters.delete(m.path);
     arr.forEach(fn=>fn(m));
   }
 }
@@ -10799,6 +12706,92 @@ if (el.upConflictModal){
   });
 }
 
+async function uploadOneFile(s, f, dir, tr){
+  const target = joinPath(dir, f.name);
+  const tmp = uploadStableTempPath(dir, f.name, f.size || 0);
+  tr.tmpPath = tmp;
+  tr.path = target;
+  tr.owner = s;
+  tr.destDir = dir;
+  tr.srcFile = f;
+  tr.canceled = false;
+  tr.paused = false;
+  let offset = 0;
+  if (f.size){
+    const st = await statRemote(s, tmp);
+    if (st && st.ok !== 0 && st.exists){
+      const sz = Number(st.size) || 0;
+      if (sz > 0 && sz <= f.size) offset = sz;
+    }
+  }
+  if (offset > 0 && offset < f.size){
+    tr.bytes = offset;
+    tr.pct = Math.round(offset / f.size * 100);
+    toast(`续传上传：${f.name} 从 ${fmtBytes(offset)} 继续`, 'ok');
+  }
+  let finalOk = false;
+  if (!f.size){
+    const r = await sendPutChunk(s, tmp, '', 1, 1);
+    finalOk = !!(r && r.ok) && !tr.canceled && !s.closed;
+  } else if (offset >= f.size){
+    finalOk = !tr.canceled && !s.closed;
+  } else {
+    let off = offset, ok = true, acked = offset;
+    const inflight = [];
+    const chunk = xferRate() > 0 ? XFER_LIMIT_CHUNK : UP_CHUNK;
+    let nextB64 = blobToB64(f.slice(off, Math.min(f.size, off + chunk)));
+    while (off < f.size){
+      if (tr.canceled || tr.paused || s.closed){ ok = false; break; }
+      const end = Math.min(f.size, off + chunk);
+      const b64 = await nextB64;
+      if (tr.canceled || tr.paused || s.closed){ ok = false; break; }
+      if (end < f.size)
+        nextB64 = blobToB64(f.slice(end, Math.min(f.size, end + chunk)));
+      if (!(await xferPaceWait(end - off, tr, s))){ ok = false; break; }
+      inflight.push({ p: sendPutChunk(s, tmp, b64, off === 0, end >= f.size), n: end - off });
+      off = end;
+      const maxFlight = xferRate() > 0 ? 1 : 4;
+      if (inflight.length >= maxFlight){
+        const it = inflight.shift();
+        const r = await it.p;
+        if (tr.canceled || s.closed || !r || !r.ok){ ok = false; break; }
+        acked += it.n;
+        updateTransfer(tr, acked / f.size * 100, acked);
+      }
+    }
+    while (ok && inflight.length){
+      const it = inflight.shift();
+      const r = await it.p;
+      if (tr.canceled || s.closed || !r || !r.ok){ ok = false; break; }
+      acked += it.n;
+      updateTransfer(tr, acked / f.size * 100, acked);
+    }
+    if (!ok) await Promise.allSettled(inflight.map(x=>x.p));
+    finalOk = ok && !tr.canceled && !s.closed;
+  }
+  if (finalOk){
+    const pr = await promoteRemote(s, tmp, target);
+    if (pr && pr.ok){
+      finishTransfer(tr, true, {dir});
+      return {done:true};
+    }
+    finishTransfer(tr, false, {msg:(pr && pr.msg) || '替换目标失败'});
+    tr.resumable = false;
+    wsSend(s, {t:'cancelxfer', id:tr.id, kind:'upload', path:tmp});
+    return {failed:true};
+  }
+  if (tr.status === 'running'){
+    finishTransfer(tr, false, {msg:s.closed ? '会话已断开' : '已暂停，可点击继续'});
+  }
+  if (tr.canceled || tr.paused){
+    tr.resumable = true;
+    tr.paused = true;
+  } else {
+    tr.resumable = true;
+  }
+  wsSend(s, {t:'cancelxfer', id:tr.id, kind:'upload', path:tmp});
+  return {canceled:!!(tr.canceled || tr.paused), failed:true};
+}
 async function uploadFiles(list, targetDir){
   const s = active;
   const files = Array.from(list || []);
@@ -10811,8 +12804,6 @@ async function uploadFiles(list, targetDir){
     if (s.closed || !sessions.includes(s) || s.mode !== 'live'){ canceled = true; break; }
     const f = files[i];
     const target = joinPath(dir, f.name);
-
-     
     const ex = await checkRemoteExists(s, target);
     if (s.closed || !sessions.includes(s)){ canceled = true; break; }
     if (ex && ex.exists){
@@ -10821,67 +12812,13 @@ async function uploadFiles(list, targetDir){
       if (choice === 'cancel'){ canceled = true; break; }
       if (choice === 'skip' || ex.dir){ skipped++; continue; }
     }
-
-    const tmp = uploadTempPath(dir);
     const tr = beginTransfer(s, 'upload', f.name, target, f.size || 0);
-    tr.tmpPath = tmp;
-    let finalOk = false;
-
-    if (!f.size){
-      const r = await sendPutChunk(s, tmp, '', 1, 1);
-      finalOk = !!(r && r.ok) && !tr.canceled && !s.closed;
-    } else {
-      let off = 0, ok = true, acked = 0;
-      const inflight = [];
-      let nextB64 = f.size ? blobToB64(f.slice(0, Math.min(f.size, UP_CHUNK))) : Promise.resolve('');
-      while (off < f.size){
-        if (tr.canceled || s.closed){ ok = false; break; }
-        const end = Math.min(f.size, off + UP_CHUNK);
-        const b64 = await nextB64;
-        if (tr.canceled || s.closed){ ok = false; break; }
-         
-        if (end < f.size)
-          nextB64 = blobToB64(f.slice(end, Math.min(f.size, end + UP_CHUNK)));
-        inflight.push({ p: sendPutChunk(s, tmp, b64, off === 0, end >= f.size), n: end - off });
-        off = end;
-         
-        if (inflight.length >= 4){
-          const it = inflight.shift();
-          const r = await it.p;
-          if (tr.canceled || s.closed || !r || !r.ok){ ok = false; break; }
-          acked += it.n;
-          updateTransfer(tr, acked / f.size * 100, acked);
-        }
-      }
-      while (ok && inflight.length){
-        const it = inflight.shift();
-        const r = await it.p;
-        if (tr.canceled || s.closed || !r || !r.ok){ ok = false; break; }
-        acked += it.n;
-        updateTransfer(tr, acked / f.size * 100, acked);
-      }
-      if (!ok) await Promise.allSettled(inflight.map(x=>x.p));
-      finalOk = ok && !tr.canceled && !s.closed;
-    }
-
-    if (finalOk){
-       
-      const pr = await promoteRemote(s, tmp, target);
-      if (pr && pr.ok){
-        finishTransfer(tr, true, {dir});
-        done++;
-      } else {
-        finalOk = false;
-        if (tr.status === 'running') finishTransfer(tr, false, {msg:(pr && pr.msg) || '替换目标失败'});
-        wsSend(s, {t:'cancelxfer', kind:'upload', path:tmp});
-        failed++;
-      }
-    } else {
-      if (tr.status === 'running') finishTransfer(tr, false, {msg:s.closed ? '会话已关闭' : '已终止'});
-      wsSend(s, {t:'cancelxfer', kind:'upload', path:tmp});
-      failed++;
-    }
-
+    tr.destDir = dir;
+    tr.srcFile = f;
+    const res = await uploadOneFile(s, f, dir, tr);
+    if (res && res.done) done++;
+    else if (res && res.canceled){ canceled = true; break; }
+    else failed++;
     if (tr.canceled || s.closed){ canceled = true; break; }
   }
 
@@ -10891,11 +12828,68 @@ async function uploadFiles(list, targetDir){
   if (done) parts.push(`已上传 ${done} 个`);
   if (skipped) parts.push(`跳过 ${skipped} 个`);
   if (failed) parts.push(`失败 ${failed} 个`);
+  if (canceled) parts.push('已暂停上传');
   toast(parts.length ? parts.join('，') : '没有文件上传', failed ? 'err' : 'ok');
 
   if (s === active && s.mode === 'live'){
     if (dir === s.cwd) wsSend(s, {t:'ls', path:s.cwd});
     if (s.treeLoaded) wsSend(s, {t:'tree', path:dir});
+  }
+}
+function resumeTransfer(t){
+  if (!t || t.status === 'running' || !t.resumable) return;
+  const s = t.owner || active;
+  if (!s || !sessions.includes(s) || s.closed || s.mode !== 'live'){
+    toast('请先重新连接会话后再继续', 'err');
+    return;
+  }
+  if (t.type === 'download'){
+    const dest = t.dest || t.dir || computedDownloadDir(s);
+    t.status = 'running';
+    t.canceled = false;
+    t.paused = false;
+    t.resumable = false;
+    t.msg = '';
+    t.speed = 0;
+    t.bpTs = Date.now();
+    t.bpBytes = t.bytes || 0;
+    t.startTs = Date.now();
+    if (!wsSend(s, {t:t.isDir ? 'savedir' : 'savefile', id:t.id, path:t.path, dest, rate:xferRate()})){
+      finishTransfer(t, false, {msg:'连接已断开'});
+      toast('连接已断开', 'err');
+      return;
+    }
+    t.dest = dest;
+    renderTransferHistory();
+    toast('继续下载：' + t.name, 'ok');
+    return;
+  }
+  if (t.type === 'upload'){
+    if (!t.srcFile){ toast('原文件已失效，请重新选择该文件上传以继续断点续传', 'err'); return; }
+    if (!t.destDir){ toast('缺少上传目录，无法继续', 'err'); return; }
+    t.status = 'running';
+    t.canceled = false;
+    t.paused = false;
+    t.resumable = false;
+    t.msg = '';
+    t.speed = 0;
+    t.bpTs = Date.now();
+    t.bpBytes = t.bytes || 0;
+    t.startTs = Date.now();
+    renderTransferHistory();
+    toast('继续上传：' + t.name, 'ok');
+    uploadOneFile(s, t.srcFile, t.destDir, t).then(res=>{
+      if (!sessions.includes(s) || s.closed) return;
+      if (res && res.done){
+        toast('上传完成：' + t.name, 'ok');
+        if (s === active && s.mode === 'live'){
+          if (t.destDir === s.cwd) wsSend(s, {t:'ls', path:s.cwd});
+          if (s.treeLoaded) wsSend(s, {t:'tree', path:t.destDir});
+        }
+      } else if (res && !res.canceled){
+        toast('上传失败：' + t.name, 'err');
+      }
+    });
   }
 }
 
@@ -11630,7 +13624,9 @@ el.dlAskPath.addEventListener('keydown', (e)=>{
 function sendDownload(s, path, dest, isDir){
   const tr = beginTransfer(s, 'download', baseName(path), path, 0);
   tr.isDir = !!isDir;
-  if (!wsSend(s, {t:isDir ? 'savedir' : 'savefile', path, dest})){
+  tr.dest = dest;
+  tr.owner = s;
+  if (!wsSend(s, {t:isDir ? 'savedir' : 'savefile', id:tr.id, path, dest, rate:xferRate()})){
     finishTransfer(tr, false, {msg:'连接已断开'});
     toast('连接已断开', 'err');
     return;
@@ -11713,6 +13709,27 @@ el.fileUp.addEventListener('change', ()=>{
   sync();
 })();
 
+(function bindSshProcScrollCaps(){
+  const panel = document.querySelector('.side-col > .panel-proc');
+  const sc = panel && panel.querySelector('.proc-scroll');
+  const body = document.getElementById('procBody');
+  const up = document.getElementById('sshProcCapTop');
+  const down = document.getElementById('sshProcCapEnd');
+  if (!panel || !sc || !up || !down) return;
+  const sync = ()=>{
+    const more = sc.scrollHeight > sc.clientHeight + 1;
+    if (up.hidden !== !more) up.hidden = !more;
+    if (down.hidden !== !more) down.hidden = !more;
+  };
+  up.addEventListener('click', ()=> sc.scrollTo({top:0, behavior:'smooth'}));
+  down.addEventListener('click', ()=> sc.scrollTo({top:sc.scrollHeight, behavior:'smooth'}));
+  sc.addEventListener('scroll', sync, {passive:true});
+  if (body) new MutationObserver(sync).observe(body, {childList:true, subtree:true});
+  window.addEventListener('resize', sync);
+  setInterval(sync, 500);
+  sync();
+})();
+
 
 
 let ctxTarget = null;
@@ -11728,6 +13745,8 @@ function showCtxMenu(x, y, s, tr){
   if (!path) return;
   ctxTarget = { sess:s, tr, path, isDir, isTree:tr.classList.contains('node-row') };
   let html = `<div class="ctx-title">${esc(baseName(path))}</div>`;
+  html += ctxItem('refresh', '刷新');
+  html += '<div class="ctx-sep"></div>';
   html += ctxItem('open', isDir ? '打开' : '编辑');
   html += '<div class="ctx-sep"></div>';
   html += ctxItem('download', '下载');
@@ -11735,20 +13754,18 @@ function showCtxMenu(x, y, s, tr){
   html += ctxItem('backup', '备份');
   if (/\.bak$/.test(path)) html += ctxItem('restore', '还原');
   html += '<div class="ctx-sep"></div>';
-  if (isDir && fileClip) html += ctxItem('paste', '粘贴');
   html += ctxItem('copy', '复制');
+  if (isDir && fileClip) html += ctxItem('paste', '粘贴');
   html += ctxItem('duplicate', '创建副本');
   html += ctxItem('rename', '重命名');
-  html += '<div class="ctx-sep"></div>';
   if (isDir){
+    html += '<div class="ctx-sep"></div>';
     html += ctxItem('mkdir', '新建目录');
     html += ctxItem('newFile', '新建文件');
-    html += '<div class="ctx-sep"></div>';
   }
+  html += '<div class="ctx-sep"></div>';
   html += ctxItem('copyPath', '复制路径');
   html += ctxItem('props', '属性');
-  html += '<div class="ctx-sep"></div>';
-  html += ctxItem('refresh', '刷新');
   html += '<div class="ctx-sep"></div>';
   html += ctxItem('delete', '删除', '', true);
   el.ctxMenu.innerHTML = html;
@@ -12017,7 +14034,8 @@ el.fileScroll.addEventListener('contextmenu', (e)=>{
   e.preventDefault();
   ctxTarget = { sess:s, path:s.cwd, isDir:true, tr:null };
   let html = `<div class="ctx-title">${esc(s.cwd)}</div>`;
-   
+  html += ctxItem('refresh', '刷新');
+  html += '<div class="ctx-sep"></div>';
   html += ctxItem('upload', '上传');
   if (fileClip) html += ctxItem('paste', '粘贴');
   html += '<div class="ctx-sep"></div>';
@@ -12025,8 +14043,6 @@ el.fileScroll.addEventListener('contextmenu', (e)=>{
   html += ctxItem('newFile', '新建文件');
   html += '<div class="ctx-sep"></div>';
   html += ctxItem('copyPath', '复制路径');
-  html += '<div class="ctx-sep"></div>';
-  html += ctxItem('refresh', '刷新');
   el.ctxMenu.innerHTML = html;
   popShow(el.ctxMenu);
   const w = el.ctxMenu.offsetWidth, h = el.ctxMenu.offsetHeight;
@@ -12998,16 +15014,16 @@ function sortProcs(list){
   });
 }
 function fitProcColumns(procs){
-  const table = document.querySelector('.proc-table');
-  if (!table) return;
+  const host = document.querySelector('.side-col > .panel-proc') || document.querySelector('.panel-proc');
+  if (!host) return;
   const seqChars = Math.max(1, String(procs.length || 0).length);
   const pidChars = Math.max(5, ...procs.map(p=>String(p.pid || '').length));
   const cpuChars = Math.max(4, ...procs.map(p=>(+p.cpu || 0).toFixed(1).length));
   const memChars = Math.max(4, ...procs.map(p=>(+p.mem || 0).toFixed(1).length));
-  table.style.setProperty('--proc-seq-w', `calc(${seqChars}ch + 22px)`);
-  table.style.setProperty('--proc-pid-w', `calc(${pidChars}ch + 22px)`);
-  table.style.setProperty('--proc-cpu-w', `calc(${cpuChars}ch + 22px)`);
-  table.style.setProperty('--proc-mem-w', `calc(${memChars}ch + 22px)`);
+  host.style.setProperty('--proc-seq-w', `calc(${seqChars}ch + 22px)`);
+  host.style.setProperty('--proc-pid-w', `calc(${pidChars}ch + 22px)`);
+  host.style.setProperty('--proc-cpu-w', `calc(${cpuChars}ch + 22px)`);
+  host.style.setProperty('--proc-mem-w', `calc(${memChars}ch + 22px)`);
 }
 function updateProcSortUI(){
   const cpu = document.getElementById('procSortCpu');
@@ -13261,6 +15277,7 @@ function clearTermKeepPrompt(keepBanner){
   try { t.clear(); } catch(e){}
   if (target) target.serialLineStart = true;
   if (target) target.serialHlState = {list:[]};
+  if (target) resetSerialPretty(target);
   if (keepBanner !== false && target && target.serialBanner) t.write('\x1b[32m' + target.serialBanner + '\x1b[0m\r\n');
   if (keep) t.write('\x1b[0m' + keep);
   serialClearLogRemote(serialTargetForUi());
@@ -14001,8 +16018,8 @@ function apiBriefText(){
   L.push('  文件操作 {"action":"file","op":"push|pull|mkdir|remove|rename|touch|chmod","serial":"...",...}；列目录 {"action":"ls","serial":"...","path":"/sdcard"}');
   L.push('  设备信息 {"action":"info","serial":"..."}；进程 {"action":"processes","serial":"..."}；输入 {"action":"input","serial":"...","cmd":"input keyevent 3"}');
   L.push('  截图 {"action":"screenshot","serial":"..."} 返回 PNG base64；重启 {"action":"reboot","serial":"...","mode":"normal|recovery|bootloader|poweroff"}');
-  L.push('  其他：wm_size / foreground / appinfo / appperms / appcomps / appperm / processes / kill / procinfo / shot_save / partitions / backup_start / backup_job / backup_cancel / jobs / scrcpy_* / link_test / record_*，详见 GET /api/adb/actions');
-  L.push('  权限：查看类需要 ADB 查看信息；shell 需要 Shell 命令，app/appperm 需要应用管理，file 需要文件管理，kill 需要进程管理，input 需要按键输入，screenshot/shot_save 需要截图，reboot 需要重启关机，backup_* 需要分区备份，scrcpy_* 需要投屏控制，record_* 需要录屏；connect 需要连接设备，disconnect 需要断开连接');
+  L.push('  其他：wm_size / foreground / appinfo / appperms / appcomps / appperm / processes / kill / procinfo / shot_save / partitions / backup_start / backup_job / backup_cancel / restore_start / app_data_backup / app_data_restore / jobs / apk_sign / apk_keygen / apk_analyze / fastboot / edl_scan / scrcpy_* / link_test / record_* / logcat_*，详见 GET /api/adb/actions');
+  L.push('  权限：查看类需要 ADB 查看信息；shell 需要 Shell 命令，app/appperm/apk_sign/apk_keygen 需要应用管理，file 需要文件管理，kill 需要进程管理，input 需要按键输入，screenshot/shot_save 需要截图，reboot 需要重启关机，backup_start/backup_job/backup_cancel/restore_start/app_data_backup/app_data_restore 需要分区备份/还原，scrcpy_* 需要投屏控制，record_* 需要录屏；connect 需要连接设备，disconnect 需要断开连接。apk_sign / apk_keygen 为本机操作，无需设备在线');
   L.push('GET  /api/terminal?no=1     指定 SSH / 串口 / ADB Shell 会话的最近 80 行终端文本，把 no 换成会话编号');
   L.push('GET  /api/action            待执行动作与最近回执（recent）');
   L.push('POST /api/action            发送动作，JSON 请求体，需要对应类型权限：');
@@ -14322,7 +16339,7 @@ function bindScriptDragSort(){
   document.addEventListener('visibilitychange', ()=>{ if (document.hidden) finish(); });
 }
 if (el.manageScriptList) bindScriptDragSort();
-const APP_VERSION = '9.0.0';
+const APP_VERSION = '11.0.0';
 const UPDATE_CACHE_KEY = 'sshlink.update.cache';
 const UPDATE_PROMPT_KEY = 'sshlink.update.prompted';
 const REPO_URL = 'https://github.com/Onlyoooooo/onlylink';
@@ -14637,6 +16654,1219 @@ if ($('aboutRepo')) $('aboutRepo').addEventListener('click', (e)=>{
   e.preventDefault();
   openExternal($('aboutRepo').getAttribute('href') || REPO_URL);
 });
+function emptyJump(){ return {host:'',port:22,user:'',pass:'',key:''}; }
+let jumpKeyPath = '';
+function jumpModalOpen(){
+  const j = normalizeJump(connectJump) || normalizeJump(active && active.jump) || emptyJump();
+  if ($('jumpHost')) $('jumpHost').value = j.host || '';
+  if ($('jumpPort')) $('jumpPort').value = String(j.port || 22);
+  if ($('jumpUser')) $('jumpUser').value = j.user || '';
+  if ($('jumpPass')) $('jumpPass').value = j.pass || '';
+  if ($('jumpKey')) $('jumpKey').value = j.key || '';
+  jumpKeyPath = j.key || '';
+  const modal = $('sshJumpModal');
+  if (modal) popShow(modal);
+}
+function jumpModalClose(){
+  const modal = $('sshJumpModal');
+  if (modal) popHide(modal);
+}
+function jumpApplyEmpty(){
+  connectJump = emptyJump();
+  const jump = null;
+  if (active && active.kind === 'ssh'){
+    active.jump = null;
+    syncConnectbar(active);
+  }
+  jumpModalClose();
+  toast('已清除跳板机配置', 'ok');
+}
+if ($('btnSshJump')) $('btnSshJump').addEventListener('click', jumpModalOpen);
+if ($('jumpClose')) $('jumpClose').addEventListener('click', jumpModalClose);
+if ($('jumpX')) $('jumpX').addEventListener('click', jumpModalClose);
+if ($('sshJumpModal')) $('sshJumpModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('sshJumpModal')) jumpModalClose();
+});
+if ($('jumpKeyPick')) $('jumpKeyPick').addEventListener('click', async ()=>{
+  const p = await pickLocalFile(($('jumpKey') && $('jumpKey').value.trim()) || jumpKeyPath);
+  if (p){ if ($('jumpKey')) $('jumpKey').value = p; jumpKeyPath = p; }
+});
+if ($('jumpClear')) $('jumpClear').addEventListener('click', jumpApplyEmpty);
+if ($('jumpSave')) $('jumpSave').addEventListener('click', ()=>{
+  const host = ($('jumpHost').value || '').trim();
+  if (!host){ jumpApplyEmpty(); return; }
+  const port = parseInt($('jumpPort').value, 10) || 22;
+  if (!(port >= 1 && port <= 65535)){ toast('跳板机端口应为 1–65535', 'err'); $('jumpPort').focus(); return; }
+  const jump = normalizeJump({
+    host,
+    port,
+    user: ($('jumpUser').value || '').trim() || 'root',
+    pass: $('jumpPass').value || '',
+    key: ($('jumpKey').value || '').trim()
+  });
+  connectJump = jump || emptyJump();
+  if (active && active.kind === 'ssh'){
+    active.jump = jump;
+    syncConnectbar(active);
+  }
+  jumpModalClose();
+  toast('跳板机配置已保存，重新连接后生效', 'ok');
+});
+
+let syncInputIds = new Set();
+const SYNC_TARGETS_KEY = 'onlylink.syncTargets';
+try {
+  const arr = JSON.parse(localStorage.getItem(SYNC_TARGETS_KEY) || '[]');
+  if (Array.isArray(arr)) arr.forEach(x=>{ if (typeof x === 'string' && x) syncInputIds.add(x); });
+} catch(e){}
+function syncSaveTargets(){
+  try { localStorage.setItem(SYNC_TARGETS_KEY, JSON.stringify(Array.from(syncInputIds))); } catch(e){}
+}
+function syncUpdateButton(){
+  const btn = $('btnSyncInput');
+  if (!btn) return;
+  const srcKind = active && active.kind;
+  let n = 0;
+  if (srcKind){
+    syncInputIds.forEach(id=>{
+      const t = sessions.find(s=>s && s.id === id && !s.closed && s.mode === 'live');
+      if (t && t !== active && t.kind === srcKind) n++;
+    });
+  }
+  btn.classList.toggle('on', n > 0);
+  btn.title = n > 0 ? ('多会话同步输入（已选 ' + n + ' 个同类目标）') : '多会话同步输入';
+}
+function syncKindText(s){
+  if (s.kind === 'ssh') return 'SSH';
+  if (s.kind === 'serial') return 'COM';
+  if (s.kind === 'adb') return 'ADB';
+  return String(s.kind || '').toUpperCase();
+}
+function syncEligible(s){
+  if (!s || s.closed || s.mode !== 'live') return false;
+  if (s.kind === 'ssh' || s.kind === 'serial') return !!(s.ws && s.ws.readyState === WebSocket.OPEN);
+  if (s.kind === 'adb'){
+    if (s.adbView === 'shell') return !!(s.ws && s.ws.readyState === WebSocket.OPEN);
+    if (s.adbView === 'workspace') return true;
+  }
+  return false;
+}
+function syncKindClass(s){
+  if (s.kind === 'ssh') return 'ssh';
+  if (s.kind === 'serial') return 'com';
+  if (s.kind === 'adb') return 'adb';
+  return 'other';
+}
+function syncTermLabel(s){
+  if (s.kind === 'serial'){
+    const dev = String(s.host || '').trim();
+    const baud = String(s.port || '').trim();
+    const note = s.note && s.note.trim() ? s.note.trim() : '';
+    let base = note || s.label || dev || '串口';
+    if (dev && base.toUpperCase().indexOf(dev.toUpperCase()) < 0) base += ' · ' + dev;
+    if (baud && base.indexOf(baud) < 0) base += ' · ' + baud;
+    return base;
+  }
+  if (s.kind === 'adb'){
+    const nm = s.adbModel && String(s.adbModel).trim() ? String(s.adbModel).trim() : '';
+    const addr = String(s.adbSerial || s.host || '').trim();
+    if (nm && addr) return nm + ' · ' + addr;
+    return nm || addr || s.label || 'ADB';
+  }
+  const nm = s.note && s.note.trim() ? s.note.trim() : (s.label || s.host || '');
+  return nm + (s.host && !String(nm).includes(s.host) ? ' · ' + s.host : '');
+}
+function renderSyncInputList(){
+  const listEl = $('syncInputList');
+  if (!listEl) return;
+  const src = active;
+  const srcKind = src && src.kind;
+  const items = srcKind ? sessions.filter(s=>s !== src && !s.closed && s.mode === 'live' && s.kind === srcKind && (s.kind === 'ssh' || s.kind === 'serial' || (s.kind === 'adb' && (s.adbView === 'shell' || s.adbView === 'workspace')))) : [];
+  syncInputIds.forEach(id=>{
+    const t = sessions.find(s=>s && s.id === id);
+    if (!t || t === src || t.closed || t.mode !== 'live' || !srcKind || t.kind !== srcKind) syncInputIds.delete(id);
+  });
+  syncSaveTargets();
+  if (!items.length){
+    const kindName = srcKind === 'serial' ? '串口' : (srcKind === 'adb' ? 'ADB' : (srcKind === 'ssh' ? 'SSH' : ''));
+    listEl.innerHTML = '<div class="ssh-fwd-empty">当前没有其他在线的' + esc(kindName) + '会话。</div>';
+    return;
+  }
+  listEl.innerHTML = items.map(s=>{
+    const checked = syncInputIds.has(s.id) ? ' checked' : '';
+    const online = syncEligible(s);
+    const cls = syncKindClass(s);
+    const label = syncTermLabel(s);
+    const tabNo = s.no !== undefined && s.no !== null && s.no !== '' ? String(s.no) : '';
+    const tabHue = typeof s.tabHue === 'number' ? s.tabHue : 152;
+    const tabTone = s.tabTone ? 1 : 0;
+    const noStyle = `--tab-hue:${tabHue};--tab-sat:${72 + tabTone * 2}%;--tab-l:${37 + tabTone * 2}%`;
+    const tip = online ? label : (label + '（未连接，输入不会发送）');
+    return `<label class="sync-item sync-item-${cls}${online ? '' : ' offline'}"><input type="checkbox" data-sync-id="${esc(s.id)}"${checked} /><span class="sync-no" style="${noStyle}">${esc(tabNo)}</span><span class="sync-kind ${cls}">${esc(syncKindText(s))}</span><span class="sync-host" title="${esc(tip)}">${esc(label)}</span></label>`;
+  }).join('');
+}
+function syncModalOpen(){
+  renderSyncInputList();
+  syncUpdateButton();
+  const modal = $('syncInputModal');
+  if (modal) popShow(modal);
+}
+function syncModalClose(){
+  const modal = $('syncInputModal');
+  if (modal) popHide(modal);
+}
+if ($('btnSyncInput')) $('btnSyncInput').addEventListener('click', syncModalOpen);
+if ($('syncInputClose')) $('syncInputClose').addEventListener('click', syncModalClose);
+if ($('syncInputX')) $('syncInputX').addEventListener('click', syncModalClose);
+if ($('syncInputModal')) $('syncInputModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('syncInputModal')) syncModalClose();
+});
+if ($('syncInputClear')) $('syncInputClear').addEventListener('click', ()=>{
+  syncInputIds.clear();
+  syncSaveTargets();
+  renderSyncInputList();
+  syncUpdateButton();
+  toast('已清空同步输入目标', 'ok');
+});
+if ($('syncInputApply')) $('syncInputApply').addEventListener('click', ()=>{
+  const listEl = $('syncInputList');
+  const next = new Set();
+  if (listEl){
+    listEl.querySelectorAll('input[data-sync-id]').forEach(cb=>{ if (cb.checked) next.add(cb.dataset.syncId); });
+  }
+  syncInputIds = next;
+  syncSaveTargets();
+  syncUpdateButton();
+  syncModalClose();
+  toast(syncInputIds.size ? ('同步输入已启用，共 ' + syncInputIds.size + ' 个目标') : '同步输入未选择目标', 'ok');
+});
+function syncSendAdbTarget(t, text){
+  if (!t || t.kind !== 'adb') return;
+  if (t.adbView === 'workspace'){
+    try {
+      if (typeof window.__adbWorkspaceSyncInput === 'function') window.__adbWorkspaceSyncInput(t.adbSerial || t.host, text);
+    } catch(e){}
+    return;
+  }
+  wsSend(t, {t:'in', d:text});
+}
+function syncBroadcastText(source, text){
+  if (!text || !syncInputIds.size || !source) return;
+  for (const t of sessions){
+    if (t === source || t.kind !== source.kind || !syncInputIds.has(t.id) || !syncEligible(t)) continue;
+    if (t.kind === 'ssh') wsSend(t, {t:'input', b:strToB64(text)});
+    else if (t.kind === 'serial') wsSend(t, {t:'serial_input', b:bytesToB64(new TextEncoder().encode(text))});
+    else if (t.kind === 'adb') syncSendAdbTarget(t, text);
+  }
+}
+function syncBroadcastBytes(source, bytes){
+  if (!bytes || !bytes.length || !syncInputIds.size || !source) return;
+  const text = new TextDecoder().decode(bytes);
+  for (const t of sessions){
+    if (t === source || t.kind !== source.kind || !syncInputIds.has(t.id) || !syncEligible(t)) continue;
+    if (t.kind === 'ssh') wsSend(t, {t:'input', b:strToB64(text)});
+    else if (t.kind === 'serial') wsSend(t, {t:'serial_input', b:bytesToB64(bytes)});
+    else if (t.kind === 'adb') syncSendAdbTarget(t, text);
+  }
+}
+window.__adbShellSyncInput = function(serial, text){
+  if (!text || !syncInputIds.size) return;
+  const key = String(serial || '').trim();
+  if (!key) return;
+  const src = sessions.find(s=>s && s.kind === 'adb' && !s.closed && (s.adbView === 'workspace' || s.adbView === 'shell') && (String(s.adbSerial || '') === key || String(s.host || '') === key));
+  if (!src || !syncInputIds.has(src.id)) return;
+  syncBroadcastText(src, text);
+};
+
+const TRIGGER_KEY = 'onlylink.triggers';
+let triggerRules = [];
+function loadTriggers(){
+  try {
+    const arr = JSON.parse(localStorage.getItem(TRIGGER_KEY) || '[]');
+    triggerRules = Array.isArray(arr) ? arr.filter(r=>r && r.id && r.match).map(r=>({
+      id:String(r.id),
+      name:String(r.name || r.match).slice(0, 60),
+      match:String(r.match),
+      regex:!!r.regex,
+      kind:r.kind || 'any',
+      send:String(r.send || ''),
+      enter:r.enter !== false,
+      enabled:r.enabled !== false
+    })) : [];
+  } catch(e){ triggerRules = []; }
+}
+function saveTriggers(){
+  try { localStorage.setItem(TRIGGER_KEY, JSON.stringify(triggerRules)); } catch(e){}
+}
+function triggerUpdateButton(){
+  const btn = $('btnTrigger');
+  if (!btn) return;
+  const n = triggerRules.filter(r=>r.enabled).length;
+  btn.classList.toggle('on', n > 0);
+  btn.title = n > 0 ? ('终端输出触发器（' + n + ' 条启用）') : '终端输出触发器';
+}
+function triggerRender(){
+  const listEl = $('triggerList');
+  if (!listEl) return;
+  if (!triggerRules.length){
+    listEl.innerHTML = '<div class="ssh-fwd-empty">暂无触发器规则。添加后，匹配到会话输出会自动发送指定内容。</div>';
+  } else {
+    listEl.innerHTML = triggerRules.map(r=>{
+      const kindTxt = r.kind === 'any' ? '全部' : (r.kind === 'ssh' ? 'SSH' : r.kind === 'serial' ? '串口' : 'ADB');
+      const desc = '[' + kindTxt + '] ' + (r.regex ? '正则 ' : '包含 ') + r.match + ' → ' + (r.send ? ('发送 ' + r.send) : '不发送') + (r.enter ? ' + 回车' : '');
+      return `<div class="ssh-fwd-item trigger-item" data-trig-id="${esc(r.id)}">
+        <input type="checkbox" data-trig-act="toggle" data-trig-id="${esc(r.id)}"${r.enabled ? ' checked' : ''} title="启用 / 停用" />
+        <div class="trigger-main"><div class="trigger-name">${esc(r.name || r.match)}</div><div class="trigger-desc" title="${esc(desc)}">${esc(desc)}</div></div>
+        <button class="mini-btn danger" type="button" data-trig-act="del" data-trig-id="${esc(r.id)}">删除</button>
+      </div>`;
+    }).join('');
+  }
+  triggerUpdateButton();
+}
+function triggerSendCommand(s, payload, enter){
+  if (!s || !payload && payload !== '') return false;
+  if (s.kind === 'ssh'){
+    const d = payload + (enter ? '\r' : '');
+    if (!wsSend(s, {t:'input', b:strToB64(d)})) return false;
+    s.tx += d.length;
+    return true;
+  }
+  if (s.kind === 'serial'){
+    return serialSendText(s, payload, {appendEol:enter !== false, sync:false});
+  }
+  if (s.kind === 'adb' && s.adbView === 'shell'){
+    const d = payload + (enter ? '\n' : '');
+    if (!wsSend(s, {t:'in', d})) return false;
+    s.tx += d.length;
+    return true;
+  }
+  return false;
+}
+function triggerRuleMatch(rule, text){
+  const m = rule.match || '';
+  if (!m) return false;
+  if (rule.regex){
+    try { return new RegExp(m).test(text); } catch(e){ return false; }
+  }
+  return text.indexOf(m) >= 0;
+}
+function checkTriggers(s, text){
+  if (!s || !text || !triggerRules.length) return;
+  if (s.mode !== 'live') return;
+  if (s.kind === 'adb' && s.adbView !== 'shell') return;
+  const kind = s.kind === 'ssh' ? 'ssh' : s.kind === 'serial' ? 'serial' : 'adb';
+  const buf = (s.trigTail || '') + text;
+  let matchedAny = false;
+  const now = Date.now();
+  for (const r of triggerRules){
+    if (!r.enabled) continue;
+    if (r.kind && r.kind !== 'any' && r.kind !== kind) continue;
+    if (!triggerRuleMatch(r, buf)) continue;
+    if (!s.trigLast) s.trigLast = {};
+    if (now - (s.trigLast[r.id] || 0) < 1000) continue;
+    s.trigLast[r.id] = now;
+    if (r.send){
+      if (triggerSendCommand(s, r.send, r.enter !== false)){
+        matchedAny = true;
+        toast('触发器「' + (r.name || r.match) + '」已触发', 'ok');
+      }
+    } else {
+      matchedAny = true;
+    }
+  }
+  s.trigTail = matchedAny ? '' : buf.slice(-512);
+}
+function triggerModalOpen(){
+  triggerRender();
+  const modal = $('triggerModal');
+  if (modal) popShow(modal);
+}
+function triggerModalClose(){
+  const modal = $('triggerModal');
+  if (modal) popHide(modal);
+}
+if ($('btnTrigger')) $('btnTrigger').addEventListener('click', triggerModalOpen);
+if ($('triggerClose')) $('triggerClose').addEventListener('click', triggerModalClose);
+if ($('triggerX')) $('triggerX').addEventListener('click', triggerModalClose);
+if ($('triggerModal')) $('triggerModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('triggerModal')) triggerModalClose();
+});
+if ($('triggerAdd')) $('triggerAdd').addEventListener('click', ()=>{
+  const match = ($('triggerMatch').value || '').trim();
+  const send = $('triggerSend').value || '';
+  const regex = !!($('triggerRegex') && $('triggerRegex').checked);
+  if (!match){ toast('请填写要匹配的文本', 'err'); $('triggerMatch').focus(); return; }
+  if (!send){ toast('请填写匹配后自动发送的内容', 'err'); $('triggerSend').focus(); return; }
+  if (regex){
+    try { new RegExp(match); } catch(e){ toast('正则表达式无效：' + e.message, 'err'); $('triggerMatch').focus(); return; }
+  }
+  const name = ($('triggerName').value || '').trim() || match.slice(0, 30);
+  triggerRules.unshift({
+    id:'tr' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name,
+    match,
+    regex,
+    kind:($('triggerKind') && $('triggerKind').value) || 'any',
+    send,
+    enter:!!($('triggerEnter') && $('triggerEnter').checked),
+    enabled:true
+  });
+  saveTriggers();
+  triggerRender();
+  $('triggerName').value = '';
+  $('triggerMatch').value = '';
+  $('triggerSend').value = '';
+  toast('触发器已添加', 'ok');
+});
+if ($('triggerList')){
+  $('triggerList').addEventListener('change', (e)=>{
+    const cb = e.target.closest('input[data-trig-act="toggle"]');
+    if (!cb) return;
+    const r = triggerRules.find(x=>x.id === cb.dataset.trigId);
+    if (!r) return;
+    r.enabled = cb.checked;
+    saveTriggers();
+    triggerRender();
+  });
+  $('triggerList').addEventListener('click', (e)=>{
+    const btn = e.target.closest('[data-trig-act="del"]');
+    if (!btn) return;
+    const id = btn.dataset.trigId;
+    triggerRules = triggerRules.filter(x=>x.id !== id);
+    saveTriggers();
+    triggerRender();
+    toast('触发器已删除', 'ok');
+  });
+}
+
+const WF_KEY = 'onlylink.workflow.v2';
+const WF_LEGACY_KEY = 'onlylink.workflow';
+const WF_ZONES = {
+  ssh: {
+    label:'SSH', en:'SSH',
+    hint:'SSH 分区：只向选中的 SSH 终端会话发送命令，与串口、ADB 工作流互不混用。',
+    kinds:['ssh_cmd']
+  },
+  serial: {
+    label:'串口 COM', en:'SERIAL',
+    hint:'串口分区：只向选中的串口会话发送指令，按各会话当前的行尾设置自动结尾，与 SSH、ADB 工作流互不混用。',
+    kinds:['serial_cmd']
+  },
+  adb: {
+    label:'ADB', en:'ADB',
+    hint:'ADB 分区：只对选中的 ADB 设备执行设备动作（Shell 命令、装 APK、改分辨率、截图、导出日志），与 SSH / 串口命令互不混用。',
+    kinds:['adb_shell','install','resolution','screenshot','log']
+  }
+};
+const WF_KINDS = {
+  ssh_cmd: { zone:'ssh', label:'SSH 命令', ph:'要发送到 SSH 终端的命令' },
+  serial_cmd: { zone:'serial', label:'串口指令', ph:'要发送到串口的指令（按当前行尾自动结尾）' },
+  adb_shell: { zone:'adb', label:'ADB Shell', ph:'在设备上执行的 Shell 命令，如 pm list packages' },
+  install: { zone:'adb', label:'安装 APK', ph:'本机 APK 文件路径' },
+  resolution: { zone:'adb', label:'修改分辨率', ph:'例如 1080x1920@320' },
+  screenshot: { zone:'adb', label:'ADB 截图', ph:'保存目录，留空使用默认目录' },
+  log: { zone:'adb', label:'导出 Logcat', ph:'保存目录，留空使用默认目录' }
+};
+let wfActiveZone = 'ssh';
+let wfRunning = false;
+let wfStopFlag = false;
+function wfDefaultStep(zone){
+  const kind = zone === 'ssh' ? 'ssh_cmd' : (zone === 'serial' ? 'serial_cmd' : 'adb_shell');
+  return { kind, arg:'', wait: zone === 'adb' ? 1200 : 500 };
+}
+function wfNewZone(zone){
+  return { steps:[wfDefaultStep(zone)], targets:[] };
+}
+function wfNewState(){
+  return { ssh:wfNewZone('ssh'), serial:wfNewZone('serial'), adb:wfNewZone('adb') };
+}
+let wfState = wfNewState();
+function wfZoneState(zone){
+  if (!wfState[zone]) wfState[zone] = wfNewZone(zone);
+  return wfState[zone];
+}
+function wfSanitizeStep(zone, x){
+  const allowed = WF_ZONES[zone].kinds;
+  let kind = x && WF_KINDS[x.kind] && WF_KINDS[x.kind].zone === zone ? x.kind : allowed[0];
+  if (!allowed.includes(kind)) kind = allowed[0];
+  const arg = x && x.arg != null ? String(x.arg) : String((x && x.cmd) || '');
+  const wait = Math.max(0, Math.min(600000, parseInt(x && x.wait, 10) || 0));
+  const out = { kind, arg, wait };
+  if (kind === 'install'){
+    let apkMode = x && (x.apkMode === 'dir' || x.apkMode === 'files') ? x.apkMode : '';
+    let apkFiles = x && Array.isArray(x.apkFiles)
+      ? x.apkFiles.map(p=>String(p || '').trim()).filter(Boolean).slice(0, 500)
+      : [];
+    if (apkMode === 'files' && apkFiles.length < 2){ apkMode = ''; apkFiles = []; }
+    if (!apkMode && arg.indexOf('\n') >= 0){
+      const lines = arg.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      if (lines.length > 1){ apkMode = 'files'; apkFiles = lines.slice(0, 500); }
+    }
+    if (apkMode === 'dir'){
+      out.apkMode = 'dir';
+      out.apkFiles = apkFiles;
+    } else if (apkMode === 'files'){
+      out.apkMode = 'files';
+      out.apkFiles = apkFiles;
+    }
+  }
+  return out;
+}
+function loadWorkflow(){
+  let loaded = null, legacy = null;
+  try { loaded = JSON.parse(localStorage.getItem(WF_KEY) || 'null'); } catch(e){ loaded = null; }
+  try { legacy = JSON.parse(localStorage.getItem(WF_LEGACY_KEY) || 'null'); } catch(e){ legacy = null; }
+  const st = wfNewState();
+  if (loaded && typeof loaded === 'object' && loaded.zones && typeof loaded.zones === 'object'){
+    Object.keys(WF_ZONES).forEach(z=>{
+      const src = loaded.zones[z] || {};
+      const steps = Array.isArray(src.steps) ? src.steps.slice(0, 50).map(x=>wfSanitizeStep(z, x)) : [];
+      st[z].steps = steps.length ? steps : [wfDefaultStep(z)];
+      st[z].targets = Array.isArray(src.targets) ? src.targets.map(String).slice(0, 100) : [];
+    });
+  } else if (Array.isArray(legacy) && legacy.length){
+    const ssh = [], adb = [];
+    legacy.forEach(x=>{
+      const k = x && x.kind;
+      const arg = x && x.arg != null ? String(x.arg) : String((x && x.cmd) || '');
+      const wait = Math.max(0, Math.min(600000, parseInt(x && x.wait, 10) || 0));
+      if (k === 'cmd') ssh.push({ kind:'ssh_cmd', arg, wait });
+      else if (WF_KINDS[k] && WF_KINDS[k].zone === 'adb') adb.push({ kind:k, arg, wait: wait || 1200 });
+    });
+    if (ssh.length) st.ssh.steps = ssh.slice(0, 50);
+    if (adb.length) st.adb.steps = adb.slice(0, 50);
+  }
+  wfState = st;
+}
+function saveWorkflow(){
+  const out = { version:2, zones:{} };
+  Object.keys(WF_ZONES).forEach(z=>{
+    const zone = wfZoneState(z);
+    out.zones[z] = {
+      steps: (zone.steps || []).map(st=>{
+        const s = wfSanitizeStep(z, st);
+        const o = { kind:s.kind, arg:String(s.arg || ''), wait:s.wait };
+        if (s.kind === 'install' && s.apkMode){
+          o.apkMode = s.apkMode;
+          o.apkFiles = Array.isArray(s.apkFiles) ? s.apkFiles.slice(0, 500) : [];
+        }
+        return o;
+      }),
+      targets: Array.from(new Set(zone.targets || []))
+    };
+  });
+  try { localStorage.setItem(WF_KEY, JSON.stringify(out)); } catch(e){}
+}
+function wfLogLine(text){
+  const log = $('wfLog');
+  if (!log) return;
+  const line = document.createElement('div');
+  line.textContent = text;
+  log.appendChild(line);
+  while (log.children.length > 300) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+function wfZoneSessionMatch(zone, s){
+  if (!s || s.closed) return false;
+  if (zone === 'ssh') return s.kind === 'ssh';
+  if (zone === 'serial') return s.kind === 'serial';
+  if (zone === 'adb') return s.kind === 'adb';
+  return false;
+}
+function wfZoneTargetEligible(zone, s){
+  if (!wfZoneSessionMatch(zone, s)) return false;
+  if (zone === 'adb'){
+    return s.mode === 'live' && !s.adbOffline;
+  }
+  return s.mode === 'live';
+}
+function wfZoneTargets(zone){
+  return sessions.filter(s=>wfZoneTargetEligible(zone, s));
+}
+function wfRenderTabs(){
+  const tabs = $('wfTabs');
+  if (tabs){
+    tabs.querySelectorAll('[data-wf-zone]').forEach(btn=>{
+      const z = btn.dataset.wfZone;
+      const on = z === wfActiveZone;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+  ['ssh','serial','adb'].forEach(z=>{
+    const id = z === 'ssh' ? 'wfTabSshCount' : (z === 'serial' ? 'wfTabSerialCount' : 'wfTabAdbCount');
+    const n = $(id);
+    if (!n) return;
+    const online = wfZoneTargets(z);
+    const zs = wfZoneState(z);
+    const picked = online.filter(s=>zs.targets.includes(s.id)).length;
+    n.textContent = picked + '/' + online.length;
+  });
+  const hint = $('wfZoneHint');
+  if (hint) hint.textContent = WF_ZONES[wfActiveZone].hint;
+  const presets = $('wfPresets');
+  if (presets) presets.hidden = wfActiveZone !== 'adb';
+}
+function renderWorkflowTargets(){
+  const wrap = $('wfTargets');
+  if (!wrap) return;
+  const zone = wfActiveZone;
+  const zs = wfZoneState(zone);
+  const items = wfZoneTargets(zone);
+  const ids = new Set(items.map(s=>s.id));
+  const kept = zs.targets.filter(id=>ids.has(id));
+  if (kept.length !== zs.targets.length){ zs.targets = kept; saveWorkflow(); }
+  if (!items.length){
+    const what = zone === 'ssh' ? '在线 SSH 会话' : (zone === 'serial' ? '在线串口会话' : '在线 ADB 设备');
+    wrap.innerHTML = '<div class="ssh-fwd-empty" style="grid-column:1/-1">当前分区暂无' + what + '</div>';
+    return;
+  }
+  wrap.innerHTML = items.map(s=>{
+    const checked = zs.targets.includes(s.id) ? ' checked' : '';
+    const nm = syncTermLabel(s);
+    const tabNo = s.no !== undefined && s.no !== null && s.no !== '' ? String(s.no) : '';
+    const tabHue = typeof s.tabHue === 'number' ? s.tabHue : 152;
+    const tabTone = s.tabTone ? 1 : 0;
+    const noStyle = `--tab-hue:${tabHue};--tab-sat:${72 + tabTone * 2}%;--tab-l:${37 + tabTone * 2}%`;
+    return `<label class="check-row" title="${esc(nm)}"><input type="checkbox" data-wf-target="${esc(s.id)}"${checked} /><span class="wf-no" style="${noStyle}">${esc(tabNo)}</span><span class="wf-target-name">${esc(nm)}</span></label>`;
+  }).join('');
+}
+function wfApkBaseName(p){
+  const s = String(p || '');
+  const parts = s.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : s;
+}
+function wfApkStepFiles(st){
+  const files = st && Array.isArray(st.apkFiles) ? st.apkFiles.map(p=>String(p || '').trim()).filter(Boolean) : [];
+  if (files.length) return files;
+  const raw = String((st && st.arg) || '').trim();
+  if (!raw) return [];
+  return raw.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+}
+function wfApkCount(n){
+  if (uiLang === 'en') return n + ' APK' + (n === 1 ? '' : 's');
+  if (uiLang === 'zh-Hant') return n + ' 個 APK';
+  return n + ' 个 APK';
+}
+function wfApkDisplay(st){
+  if (!st) return '';
+  if (st.apkMode === 'dir'){
+    const dir = String(st.arg || '').trim();
+    const files = Array.isArray(st.apkFiles) ? st.apkFiles.filter(Boolean) : [];
+    if (!dir) return '';
+    if (!files.length) return dir;
+    return uiLang === 'en' ? dir + ' (' + wfApkCount(files.length) + ')' : dir + '（' + wfApkCount(files.length) + '）';
+  }
+  const files = wfApkStepFiles(st);
+  if (files.length > 1){
+    const names = files.map(wfApkBaseName);
+    const shown = names.slice(0, 3).join(uiLang === 'en' ? ', ' : '、');
+    const etc = files.length > 3 ? (uiLang === 'en' ? ' etc' : ' 等') : '';
+    return wfApkCount(files.length) + (uiLang === 'en' ? ': ' : '：') + shown + etc;
+  }
+  return files[0] || String(st.arg || '').trim();
+}
+function wfApkMore(n){
+  if (uiLang === 'en') return '· … ' + n + ' APKs in total';
+  if (uiLang === 'zh-Hant') return '· … 共 ' + n + ' 個 APK';
+  return '· … 共 ' + n + ' 个 APK';
+}
+function wfApkTitle(st){
+  if (!st) return '';
+  if (st.apkMode === 'dir'){
+    const dir = String(st.arg || '').trim();
+    const files = Array.isArray(st.apkFiles) ? st.apkFiles.filter(Boolean) : [];
+    const list = files.slice(0, 20).map(p=>'· ' + wfApkBaseName(p));
+    if (files.length > 20) list.push(wfApkMore(files.length));
+    return [dir].concat(list).join('\n');
+  }
+  const files = wfApkStepFiles(st);
+  if (files.length > 1){
+    const list = files.slice(0, 20).map(p=>'· ' + wfApkBaseName(p));
+    if (files.length > 20) list.push(wfApkMore(files.length));
+    return list.join('\n');
+  }
+  return files[0] || String(st.arg || '').trim();
+}
+function renderWorkflowSteps(){
+  const wrap = $('wfSteps');
+  if (!wrap) return;
+  wfHideApkMenu();
+  const zone = wfActiveZone;
+  const zs = wfZoneState(zone);
+  const kinds = WF_ZONES[zone].kinds;
+  if (!zs.steps.length){ wrap.innerHTML = '<div class="ssh-fwd-empty">暂无步骤，点击「添加步骤」开始编排</div>'; return; }
+  wrap.innerHTML = zs.steps.map((st, i)=>{
+    const kind = (st.kind && WF_KINDS[st.kind] && WF_KINDS[st.kind].zone === zone) ? st.kind : kinds[0];
+    const meta = WF_KINDS[kind];
+    const isScript = kind === 'ssh_cmd' || kind === 'serial_cmd' || kind === 'adb_shell';
+    const isApk = kind === 'install';
+    const isDir = kind === 'screenshot' || kind === 'log';
+    const opts = kinds.map(k=>`<option value="${k}"${k === kind ? ' selected' : ''}>${WF_KINDS[k].label}</option>`).join('');
+    let argHtml;
+    if (isScript || isApk || isDir){
+      const pick = isScript ? 'script' : (isApk ? 'apk' : 'dir');
+      const ph = isScript ? '点击编辑命令脚本…' : (isApk ? '点击选择 APK 或文件夹' : '点击浏览选择保存目录（留空使用默认目录）');
+      const val = isApk ? wfApkDisplay(st) : String(st.arg || '');
+      const hasVal = isApk ? !!(st.arg || (Array.isArray(st.apkFiles) && st.apkFiles.length)) : !!st.arg;
+      const clearBtn = (isDir || isApk) && hasVal
+        ? `<button class="wf-arg-clear" type="button" data-wf-act="cleararg" title="${isApk ? '清空选择' : '清空目录'}">✕</button>`
+        : '';
+      const tip = (isApk ? wfApkTitle(st) : val) || ph;
+      argHtml = `<div class="wf-arg-wrap"><input class="modal-input wf-cmd wf-arg-pick" data-wf-field="arg" data-wf-pick="${pick}" readonly value="${esc(val)}" placeholder="${esc(ph)}" title="${esc(tip).replace(/\n/g, '&#10;')}" autocomplete="off" spellcheck="false" />${clearBtn}</div>`;
+    } else {
+      argHtml = `<input class="modal-input wf-cmd" data-wf-field="arg" value="${esc(st.arg || '')}" placeholder="${esc(meta.ph)}" autocomplete="off" spellcheck="false" />`;
+    }
+    return `<div class="wf-step" data-wf-i="${i}">
+    <span class="wf-idx">${i + 1}</span>
+    <select class="modal-input wf-kind" data-wf-field="kind">${opts}</select>
+    ${argHtml}
+    <span class="wf-wait-wrap">等待 <input class="modal-input wf-wait" data-wf-field="wait" type="number" min="0" max="600000" step="100" value="${Number(st.wait) || 0}" /> ms</span>
+    <button class="mini-btn" type="button" data-wf-act="up" title="上移"${i === 0 ? ' disabled' : ''}>↑</button>
+    <button class="mini-btn" type="button" data-wf-act="down" title="下移"${i === zs.steps.length - 1 ? ' disabled' : ''}>↓</button>
+    <button class="mini-btn" type="button" data-wf-act="del" title="删除">✕</button>
+  </div>`;
+  }).join('');
+}
+let wfEditCtx = null;
+const WF_SCRIPT_TITLES = {
+  ssh_cmd:'编辑 SSH 命令脚本',
+  serial_cmd:'编辑串口 COM 指令脚本',
+  adb_shell:'编辑 ADB Shell 脚本'
+};
+function wfScriptLines(text){
+  return String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').map(x=>x.trim()).filter(Boolean);
+}
+function openWfScriptEditor(i){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  const withZone = wfActiveZone;
+  const zs = wfZoneState(withZone);
+  const st = zs.steps[i];
+  if (!st) return;
+  const kind = (WF_KINDS[st.kind] && WF_KINDS[st.kind].zone === withZone) ? st.kind : WF_ZONES[withZone].kinds[0];
+  wfEditCtx = { zone:withZone, index:i, kind };
+  const title = $('wfEditTitle'), hint = $('wfEditHint'), text = $('wfEditText');
+  if (title) title.textContent = WF_SCRIPT_TITLES[kind] || '编辑命令脚本';
+  if (hint){
+    hint.textContent = kind === 'serial_cmd'
+      ? '支持多行脚本；执行时逐行发送，每行按当前串口行尾设置自动结尾，空行自动忽略。'
+      : '支持多行脚本；执行时逐行发送，空行自动忽略。';
+  }
+  if (text){
+    text.value = String(st.arg || '');
+    text.placeholder = WF_KINDS[kind] ? WF_KINDS[kind].ph : '在这里输入命令脚本…';
+  }
+  const modal = $('wfEditModal');
+  if (modal) popShow(modal);
+  setTimeout(()=>{ try{ if(text){ text.focus(); text.setSelectionRange(text.value.length, text.value.length); } }catch(e){} }, 30);
+}
+function closeWfScriptEditor(){
+  const modal = $('wfEditModal');
+  if (modal) popHide(modal);
+  wfEditCtx = null;
+}
+function applyWfScriptEditor(){
+  if (!wfEditCtx) return;
+  const ctx = wfEditCtx;
+  const zs = wfZoneState(ctx.zone);
+  const st = zs.steps[ctx.index];
+  const text = $('wfEditText');
+  if (st && text){
+    st.arg = String(text.value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[ \t]+$/gm, '').replace(/\s+$/, '');
+    saveWorkflow();
+  }
+  closeWfScriptEditor();
+  if (ctx.zone === wfActiveZone) renderWorkflowSteps();
+}
+async function wfPickLocal(pickKind, init){
+  const base = pickKind === 'dir' ? '/pickfolder' : '/pickfile';
+  let url = base + '?init=' + encodeURIComponent(init || '');
+  if (pickKind === 'apk') url += '&ext=' + encodeURIComponent('apk');
+  try {
+    const r = await fetch(url, { cache:'no-store' });
+    return await r.json();
+  } catch(e){
+    toast('打开浏览窗口失败：' + e, 'err');
+    return { ok:0 };
+  }
+}
+async function wfPickField(i, pickKind){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  const zone = wfActiveZone;
+  const zs = wfZoneState(zone);
+  const st = zs.steps[i];
+  if (!st) return;
+  const cur = String(st.arg || '').trim();
+  let init = '';
+  if (pickKind === 'dir') init = cur;
+  else if (cur){
+    const m = cur.match(/^(.*[\\\/])/);
+    init = m ? m[1] : '';
+  }
+  const r = await wfPickLocal(pickKind, init);
+  if (!r || !r.ok || !r.path) return;
+  const chosen = String(r.path);
+  if (pickKind === 'apk' && !/\.apk$/i.test(chosen)){
+    toast('请选择 .apk 文件', 'err');
+    return;
+  }
+  if (zone !== wfActiveZone) return;
+  st.arg = chosen;
+  saveWorkflow();
+  renderWorkflowSteps();
+}
+let wfApkMenuEl = null;
+function wfHideApkMenu(){
+  if (wfApkMenuEl){ wfApkMenuEl.remove(); wfApkMenuEl = null; }
+  document.removeEventListener('pointerdown', wfApkMenuOutside, true);
+  document.removeEventListener('keydown', wfApkMenuKey, true);
+  document.removeEventListener('scroll', wfApkMenuScroll, true);
+  window.removeEventListener('resize', wfHideApkMenu);
+}
+function wfApkMenuOutside(e){ if (wfApkMenuEl && !wfApkMenuEl.contains(e.target)) wfHideApkMenu(); }
+function wfApkMenuKey(e){ if (e.key === 'Escape'){ e.preventDefault(); wfHideApkMenu(); } }
+function wfApkMenuScroll(e){ if (wfApkMenuEl && e.target !== wfApkMenuEl && !wfApkMenuEl.contains(e.target)) wfHideApkMenu(); }
+function wfOpenApkPickMenu(i, anchor){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  wfHideApkMenu();
+  const m = document.createElement('div');
+  m.className = 'ctx-menu wf-apk-menu';
+  m.innerHTML = '<div class="ctx-item" data-wf-apk-mode="files">选择 APK 文件（可多选）</div><div class="ctx-item" data-wf-apk-mode="dir">选择 APK 文件夹（自动扫描全部 APK）</div>';
+  document.body.appendChild(m);
+  wfApkMenuEl = m;
+  const r = anchor.getBoundingClientRect();
+  const w = m.offsetWidth, h = m.offsetHeight;
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+  let top = r.bottom + 4;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 4);
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+  m.addEventListener('click', (ev)=>{
+    const it = ev.target.closest('[data-wf-apk-mode]');
+    if (!it) return;
+    const mode = it.dataset.wfApkMode;
+    wfHideApkMenu();
+    if (mode === 'files') wfPickApkFiles(i);
+    else if (mode === 'dir') wfPickApkFolder(i);
+  });
+  document.addEventListener('pointerdown', wfApkMenuOutside, true);
+  document.addEventListener('keydown', wfApkMenuKey, true);
+  document.addEventListener('scroll', wfApkMenuScroll, true);
+  window.addEventListener('resize', wfHideApkMenu);
+}
+async function wfPickApkFiles(i){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  const zone = wfActiveZone;
+  const zs = wfZoneState(zone);
+  const st = zs.steps[i];
+  if (!st || st.kind !== 'install') return;
+  const curFiles = wfApkStepFiles(st);
+  let init = '';
+  if (curFiles[0]){
+    const m = String(curFiles[0]).match(/^(.*[\\\/])/);
+    if (m) init = m[1];
+  }
+  let r = null;
+  try {
+    const qs = '?ext=apk' + (init ? '&init=' + encodeURIComponent(init) : '');
+    const res = await fetch('/pickfiles' + qs, { cache:'no-store' });
+    r = await res.json();
+  } catch(e){
+    toast('打开浏览窗口失败：' + e, 'err');
+    return;
+  }
+  if (!r || !r.ok) return;
+  const raw = Array.isArray(r.paths) ? r.paths : (r.path ? [r.path] : []);
+  const paths = Array.from(new Set(raw.map(p=>String(p || '').trim()).filter(Boolean)));
+  if (!paths.length) return;
+  const bad = paths.find(p=>!/\.apk$/i.test(p));
+  if (bad){ toast('只能选择 .apk 文件：' + wfApkBaseName(bad), 'err'); return; }
+  if (zone !== wfActiveZone) return;
+  const cur = wfZoneState(zone).steps[i];
+  if (!cur || cur.kind !== 'install') return;
+  if (paths.length === 1){
+    cur.arg = paths[0];
+    cur.apkMode = '';
+    cur.apkFiles = [];
+  } else {
+    cur.arg = paths.join('\n');
+    cur.apkMode = 'files';
+    cur.apkFiles = paths;
+  }
+  saveWorkflow();
+  renderWorkflowSteps();
+  toast(paths.length > 1 ? ('已选择 ' + paths.length + ' 个 APK') : '已选择 APK 文件', 'ok');
+}
+async function wfPickApkFolder(i){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  const zone = wfActiveZone;
+  const zs = wfZoneState(zone);
+  const st = zs.steps[i];
+  if (!st || st.kind !== 'install') return;
+  const init = st.apkMode === 'dir' ? String(st.arg || '').trim() : '';
+  let r = null;
+  try {
+    const url = '/pickapkfolder' + (init ? '?init=' + encodeURIComponent(init) : '');
+    const res = await fetch(url, { cache:'no-store' });
+    r = await res.json();
+  } catch(e){
+    toast('打开浏览窗口失败：' + e, 'err');
+    return;
+  }
+  if (!r || !r.ok) return;
+  const dir = String(r.path || '').trim();
+  if (!dir) return;
+  const files = Array.from(new Set((Array.isArray(r.files) ? r.files : [])
+    .map(p=>String(p || '').trim())
+    .filter(p=>p && /\.apk$/i.test(p))));
+  if (!files.length){
+    toast('所选文件夹内未找到 APK 文件', 'err');
+    return;
+  }
+  if (zone !== wfActiveZone) return;
+  const cur = wfZoneState(zone).steps[i];
+  if (!cur || cur.kind !== 'install') return;
+  cur.arg = dir;
+  cur.apkMode = 'dir';
+  cur.apkFiles = files;
+  saveWorkflow();
+  renderWorkflowSteps();
+  toast('已扫描到 ' + files.length + ' 个 APK', 'ok');
+}
+function workflowModalOpen(){
+  wfHideApkMenu();
+  if (!wfRunning) loadWorkflow();
+  wfRenderTabs();
+  renderWorkflowTargets();
+  renderWorkflowSteps();
+  const log = $('wfLog');
+  if (log && !wfRunning) log.hidden = true;
+  const modal = $('workflowModal');
+  if (modal) popShow(modal);
+}
+function workflowModalClose(){
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  wfHideApkMenu();
+  const modal = $('workflowModal');
+  if (modal) popHide(modal);
+}
+function workflowSendCommand(s, cmd){
+  return triggerSendCommand(s, cmd, true);
+}
+function wfSleep(ms){
+  return new Promise(resolve=>{
+    let left = ms;
+    const step = 100;
+    const tick = ()=>{
+      if (wfStopFlag || left <= 0){ resolve(); return; }
+      const d = Math.min(step, left);
+      left -= d;
+      setTimeout(tick, d);
+    };
+    tick();
+  });
+}
+async function wfAdbApi(serial, action, params){
+  try {
+    const r = await fetch('/adb/api', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(Object.assign({ action, serial }, params || {}))
+    });
+    if (!r.ok) return { ok:false, error:'HTTP ' + r.status };
+    return await r.json();
+  } catch(e){ return { ok:false, error:String(e) }; }
+}
+async function wfResolveInstallPaths(st){
+  if (st.apkMode === 'dir'){
+    const dir = String(st.arg || '').trim();
+    if (!dir) return [];
+    try {
+      const r = await fetch('/listapks?dir=' + encodeURIComponent(dir), { cache:'no-store' }).then(x=>x.json());
+      if (r && r.ok){
+        return (Array.isArray(r.files) ? r.files : []).map(p=>String(p || '').trim()).filter(Boolean);
+      }
+      return [];
+    } catch(e){
+      return wfApkStepFiles(st);
+    }
+  }
+  return wfApkStepFiles(st);
+}
+async function wfRunAdbStep(t, st){
+  const serial = String(t.host || t.adbSerial || '').trim();
+  if (!serial) return { ok:false, error:'缺少 ADB 设备序列号' };
+  const arg = String(st.arg || '').trim();
+  if (st.kind === 'adb_shell'){
+    const lines = wfScriptLines(arg);
+    if (!lines.length) return { ok:false, error:'命令为空' };
+    let last = { ok:true, output:'' };
+    for (const line of lines){
+      if (wfStopFlag) break;
+      last = await wfAdbApi(serial, 'shell', { cmd:line });
+      if (!last || !last.ok) break;
+      if (lines.length > 1) await wfSleep(80);
+    }
+    return last;
+  }
+  if (st.kind === 'install'){
+    const paths = await wfResolveInstallPaths(st);
+    if (!paths.length) return { ok:false, error: st.apkMode === 'dir' ? '文件夹不存在或未找到 APK 文件' : '未选择 APK 文件' };
+    if (paths.length === 1){
+      const one = paths[0];
+      const r = await wfAdbApi(serial, 'app', { op:'install', path:one });
+      if (r && r.ok) return Object.assign({}, r, { msg: r.msg || '安装成功' });
+      return r || { ok:false, error:'安装失败' };
+    }
+    let ok = 0, fail = 0, aborted = false;
+    const fails = [];
+    for (let i = 0; i < paths.length; i++){
+      if (wfStopFlag){ aborted = true; break; }
+      const p = paths[i];
+      const r = await wfAdbApi(serial, 'app', { op:'install', path:p });
+      if (r && r.ok) ok++;
+      else {
+        fail++;
+        const why = (r && (r.error || r.msg)) || '安装失败';
+        if (fails.length < 3) fails.push(wfApkBaseName(p) + '：' + why);
+      }
+      if (i < paths.length - 1) await wfSleep(80);
+    }
+    if (aborted) return { ok:false, error:'已停止（成功 ' + ok + ' 个，失败 ' + fail + ' 个）' };
+    if (!fail && ok) return { ok:true, msg:'全部安装成功（' + ok + ' 个）' };
+    return { ok:false, error:'成功 ' + ok + ' 个，失败 ' + fail + ' 个' + (fails.length ? '；' + fails.join('；') : '') };
+  }
+  if (st.kind === 'resolution'){
+    const m = /^(\d{2,5})x(\d{2,5})(?:@(\d{2,4}))?$/i.exec(arg);
+    if (!m) return { ok:false, error:'分辨率格式示例：1080x1920@320' };
+    let cmd = 'wm size ' + m[1] + 'x' + m[2];
+    if (m[3]) cmd += '; wm density ' + m[3];
+    const r = await wfAdbApi(serial, 'shell', { cmd });
+    if (r && r.ok) return { ok:true, msg:cmd };
+    return r || { ok:false, error:'修改分辨率失败' };
+  }
+  if (st.kind === 'screenshot') return wfAdbApi(serial, 'shot_save', { dir: arg || undefined });
+  if (st.kind === 'log'){
+    const p = await wfAdbApi(serial, 'logcat_poll', { lines:2000 });
+    if (!p || !p.ok) return p || { ok:false, error:'读取 Logcat 失败' };
+    return wfAdbApi(serial, 'logcat_save', { text:(p.lines || []).join('\r\n'), dir: arg || undefined });
+  }
+  return { ok:false, error:'不支持的步骤类型' };
+}
+async function runWorkflow(){
+  if (wfRunning) return;
+  const zone = wfActiveZone;
+  const zoneDef = WF_ZONES[zone];
+  const zs = wfZoneState(zone);
+  const allowed = zoneDef.kinds;
+  const steps = zs.steps.map(st=>wfSanitizeStep(zone, st)).filter(st=>{
+    const kind = st.kind;
+    const arg = String(st.arg || '').trim();
+    if (kind === 'ssh_cmd' || kind === 'serial_cmd' || kind === 'adb_shell' || kind === 'install' || kind === 'resolution') return !!arg;
+    return kind === 'screenshot' || kind === 'log';
+  });
+  const targetIds = new Set(zs.targets || []);
+  const targets = sessions.filter(s=>targetIds.has(s.id) && wfZoneTargetEligible(zone, s));
+  if (!steps.length){ toast('请在 ' + zoneDef.label + ' 分区至少添加一个步骤并填写内容', 'err'); return; }
+  if (!targets.length){ toast('请在 ' + zoneDef.label + ' 分区至少选择一个在线目标', 'err'); return; }
+  for (const st of steps){
+    if (st.kind === 'resolution' && !/^(\d{2,5})x(\d{2,5})(?:@(\d{2,4}))?$/i.test(String(st.arg || '').trim())){
+      toast('分辨率格式示例：1080x1920@320', 'err');
+      return;
+    }
+  }
+  wfRunning = true;
+  wfStopFlag = false;
+  const runBtn = $('wfRun'), stopBtn = $('wfStop'), log = $('wfLog');
+  if (runBtn) runBtn.disabled = true;
+  if (stopBtn) stopBtn.disabled = false;
+  if (log){ log.hidden = false; log.textContent = ''; }
+  wfLogLine('开始执行（' + zoneDef.label + ' 分区）：' + targets.length + ' 个目标，' + steps.length + ' 个步骤');
+  for (let i = 0; i < steps.length; i++){
+    const st = steps[i];
+    const kind = st.kind;
+    const meta = WF_KINDS[kind];
+    const arg = String(st.arg || '').trim();
+    const shownArg = kind === 'install' ? wfApkDisplay(st) : arg.replace(/\s*\n\s*/g, ' ; ');
+    for (const t of targets){
+      if (wfStopFlag) break;
+      if (!sessions.includes(t) || !wfZoneTargetEligible(zone, t)){
+        wfLogLine('[' + syncTermLabel(t) + '] 已离线，跳过');
+        continue;
+      }
+      if (kind === 'ssh_cmd' || kind === 'serial_cmd'){
+        const lines = wfScriptLines(arg);
+        let ok = lines.length > 0;
+        if (ok && zone === 'ssh' && !syncEligible(t)) ok = false;
+        if (ok && zone === 'serial' && !syncEligible(t)) ok = false;
+        if (ok){
+          for (const line of lines){
+            if (wfStopFlag) break;
+            if (!workflowSendCommand(t, line)){ ok = false; break; }
+            if (lines.length > 1) await wfSleep(80);
+          }
+        }
+        wfLogLine((ok ? '✓ ' : '✗ ') + '[' + syncKindText(t) + '] ' + syncTermLabel(t) + ' ← ' + arg.replace(/\s*\n\s*/g, ' ; '));
+        continue;
+      }
+      if (t.kind !== 'adb'){
+        wfLogLine('－ [' + syncKindText(t) + '] ' + syncTermLabel(t) + ' 跳过 ' + meta.label + '（仅支持 ADB 设备）');
+        continue;
+      }
+      const r = await wfRunAdbStep(t, st);
+      const ok = !!(r && r.ok);
+      const detail = ok ? (r.path || r.msg || r.output || '完成') : (r.error || r.msg || '失败');
+      wfLogLine((ok ? '✓ ' : '✗ ') + '[' + syncKindText(t) + '] ' + syncTermLabel(t) + ' ← ' + meta.label + (arg ? '：' + shownArg : '') + ' · ' + String(detail).replace(/\s+/g, ' ').slice(0, 300));
+    }
+    if (wfStopFlag) break;
+    const wait = Math.max(0, Math.min(600000, parseInt(st.wait, 10) || 0));
+    if (wait && i < steps.length - 1) await wfSleep(wait);
+  }
+  const wasStopped = wfStopFlag;
+  wfLogLine(wasStopped ? '已停止' : '执行完成');
+  wfRunning = false;
+  wfStopFlag = false;
+  if (runBtn) runBtn.disabled = false;
+  if (stopBtn) stopBtn.disabled = true;
+  toast(wasStopped ? '工作流已停止' : '工作流执行完成', 'ok');
+}
+if ($('btnWorkflow')) $('btnWorkflow').addEventListener('click', workflowModalOpen);
+if ($('workflowClose')) $('workflowClose').addEventListener('click', workflowModalClose);
+if ($('workflowX')) $('workflowX').addEventListener('click', workflowModalClose);
+if ($('workflowModal')) $('workflowModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('workflowModal')) workflowModalClose();
+});
+if ($('wfTabs')) $('wfTabs').addEventListener('click', (e)=>{
+  const btn = e.target.closest('[data-wf-zone]');
+  if (!btn) return;
+  const zone = btn.dataset.wfZone;
+  if (!WF_ZONES[zone] || zone === wfActiveZone) return;
+  if (wfRunning){ toast('工作流正在执行，请先停止', 'err'); return; }
+  wfActiveZone = zone;
+  const log = $('wfLog');
+  if (log){ log.hidden = true; log.textContent = ''; }
+  wfRenderTabs();
+  renderWorkflowTargets();
+  renderWorkflowSteps();
+});
+if ($('wfAddStep')) $('wfAddStep').addEventListener('click', ()=>{
+  const zs = wfZoneState(wfActiveZone);
+  if (zs.steps.length >= 50){ toast('最多添加 50 个步骤', 'err'); return; }
+  zs.steps.push(wfDefaultStep(wfActiveZone));
+  saveWorkflow();
+  wfRenderTabs();
+  renderWorkflowSteps();
+  const list = $('wfSteps');
+  const inputs = list ? list.querySelectorAll('input[data-wf-field="arg"]') : [];
+  if (inputs.length) inputs[inputs.length - 1].focus();
+});
+if ($('wfPresets')) $('wfPresets').addEventListener('click', (e)=>{
+  const btn = e.target.closest('[data-wf-preset]');
+  if (!btn) return;
+  if (wfActiveZone !== 'adb') return;
+  const zs = wfZoneState('adb');
+  if (zs.steps.length >= 50){ toast('最多添加 50 个步骤', 'err'); return; }
+  const kind = btn.dataset.wfPreset;
+  if (!WF_KINDS[kind] || WF_KINDS[kind].zone !== 'adb') return;
+  const arg = kind === 'resolution' ? '1080x1920@320' : '';
+  const wait = kind === 'adb_shell' ? 500 : 1200;
+  zs.steps.push({ kind, arg, wait });
+  saveWorkflow();
+  wfRenderTabs();
+  renderWorkflowSteps();
+  const list = $('wfSteps');
+  const inputs = list ? list.querySelectorAll('input[data-wf-field="arg"]') : [];
+  if (inputs.length) inputs[inputs.length - 1].focus();
+});
+if ($('wfTargets')) $('wfTargets').addEventListener('change', (e)=>{
+  const cb = e.target.closest('input[data-wf-target]');
+  if (!cb) return;
+  const zs = wfZoneState(wfActiveZone);
+  const id = cb.dataset.wfTarget;
+  if (cb.checked){ if (!zs.targets.includes(id)) zs.targets.push(id); }
+  else zs.targets = zs.targets.filter(x=>x !== id);
+  saveWorkflow();
+  wfRenderTabs();
+});
+if ($('wfSteps')){
+  $('wfSteps').addEventListener('input', (e)=>{
+    const wrap = e.target.closest('.wf-step');
+    if (!wrap) return;
+    const i = parseInt(wrap.dataset.wfI, 10);
+    const zs = wfZoneState(wfActiveZone);
+    if (!(i >= 0 && i < zs.steps.length)) return;
+    const field = e.target.dataset.wfField;
+    if (field === 'kind'){
+      const allowed = WF_ZONES[wfActiveZone].kinds;
+      const kind = allowed.includes(e.target.value) ? e.target.value : allowed[0];
+      zs.steps[i].kind = kind;
+      delete zs.steps[i].apkMode;
+      delete zs.steps[i].apkFiles;
+      saveWorkflow();
+      renderWorkflowSteps();
+      return;
+    }
+    if (field === 'arg') zs.steps[i].arg = e.target.value;
+    else if (field === 'wait') zs.steps[i].wait = Math.max(0, Math.min(600000, parseInt(e.target.value, 10) || 0));
+    saveWorkflow();
+  });
+  $('wfSteps').addEventListener('click', (e)=>{
+    const pick = e.target.closest('input[data-wf-pick]');
+    if (pick){
+      const wrap = pick.closest('.wf-step');
+      if (!wrap) return;
+      const i = parseInt(wrap.dataset.wfI, 10);
+      const zs = wfZoneState(wfActiveZone);
+      if (!(i >= 0 && i < zs.steps.length)) return;
+      e.preventDefault();
+      const pickKind = pick.dataset.wfPick;
+      if (pickKind === 'script') openWfScriptEditor(i);
+      else if (pickKind === 'apk') wfOpenApkPickMenu(i, pick);
+      else if (pickKind === 'dir') wfPickField(i, pickKind);
+      return;
+    }
+    const btn = e.target.closest('[data-wf-act]');
+    if (!btn) return;
+    const wrap = btn.closest('.wf-step');
+    if (!wrap) return;
+    const i = parseInt(wrap.dataset.wfI, 10);
+    const zs = wfZoneState(wfActiveZone);
+    if (!(i >= 0 && i < zs.steps.length)) return;
+    const act = btn.dataset.wfAct;
+    if (act === 'del') zs.steps.splice(i, 1);
+    else if (act === 'cleararg'){ zs.steps[i].arg = ''; zs.steps[i].apkMode = ''; zs.steps[i].apkFiles = []; }
+    else if (act === 'up' && i > 0){ const t = zs.steps[i - 1]; zs.steps[i - 1] = zs.steps[i]; zs.steps[i] = t; }
+    else if (act === 'down' && i < zs.steps.length - 1){ const t = zs.steps[i + 1]; zs.steps[i + 1] = zs.steps[i]; zs.steps[i] = t; }
+    if (!zs.steps.length) zs.steps.push(wfDefaultStep(wfActiveZone));
+    saveWorkflow();
+    wfRenderTabs();
+    renderWorkflowSteps();
+  });
+}
+if ($('wfEditOk')) $('wfEditOk').addEventListener('click', applyWfScriptEditor);
+if ($('wfEditCancel')) $('wfEditCancel').addEventListener('click', closeWfScriptEditor);
+if ($('wfEditX')) $('wfEditX').addEventListener('click', closeWfScriptEditor);
+if ($('wfEditModal')) $('wfEditModal').addEventListener('pointerdown', (e)=>{
+  if (e.target === $('wfEditModal')) closeWfScriptEditor();
+});
+if ($('wfEditText')) $('wfEditText').addEventListener('keydown', (e)=>{
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter'){ e.preventDefault(); applyWfScriptEditor(); return; }
+  if (e.key === 'Escape'){ e.preventDefault(); closeWfScriptEditor(); return; }
+  if (e.key === 'Tab'){
+    e.preventDefault();
+    const ta = e.target;
+    const s = ta.selectionStart, en = ta.selectionEnd;
+    ta.setRangeText('  ', s, en, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles:true }));
+  }
+});
+if ($('wfRun')) $('wfRun').addEventListener('click', runWorkflow);
+if ($('wfStop')) $('wfStop').addEventListener('click', ()=>{ if (wfRunning){ wfStopFlag = true; wfLogLine('正在停止…'); } });
+loadTriggers();
+triggerUpdateButton();
+loadWorkflow();
+syncUpdateButton();
+
 bootUpdate();
 window.addEventListener('load', ()=>{
   requestAnimationFrame(()=>{

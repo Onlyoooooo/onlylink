@@ -856,6 +856,18 @@ const ADB_ACTION_DOCS: &[(&str, &str)] = &[
     ("connect", "连接 ADB 地址，参数 addr"),
     ("disconnect", "断开 ADB 地址，参数 addr"),
     ("find", "查找局域网 ADB 设备，参数 ports 可选"),
+    ("pair", "无线调试配对，参数 addr 为配对地址、code 为配对码"),
+    ("mdns", "发现局域网无线调试服务（mDNS）"),
+    ("forward", "ADB 本地端口转发管理，参数 serial、mode=list|add|remove|remove_all，add/remove 需 lport、rport 或 spec"),
+    ("reverse", "ADB 反向端口转发管理，参数 serial、mode=list|add|remove|remove_all，add/remove 需 lport（设备端口）、rport（主机端口）或 spec"),
+    ("fastboot", "Fastboot 与 EDL 操作，参数 op=devices|reboot|reboot-bootloader|continue|oem-edl|getvar|flash|unlock|oem|set-active，可选 serial、exe、partition、image、var、slot"),
+    ("edl_scan", "扫描本机 Qualcomm EDL 端口与处于 bootloader/recovery/sideload 的 ADB 设备"),
+    ("apk_analyze", "深度分析本地 APK 文件，参数 path，返回清单、权限、组件、ABI、DEX 与签名信息"),
+    ("apk_sign", "为本地 APK 签名（本机操作，无需设备在线），参数 path、out 可选、ks 密钥库路径、ks_alias、ks_pass、key_pass 可选、tool 可选 apksigner 路径"),
+    ("apk_keygen", "生成 APK 签名密钥库（本机操作，无需设备在线），参数 keystore 可选、alias、store_pass、key_pass 可选、dname、exe 可选 keytool 路径"),
+    ("logcat_poll", "读取最近日志，参数 serial，可选 lines（默认 400）"),
+    ("logcat_clear", "清空设备日志缓冲，参数 serial"),
+    ("logcat_save", "保存日志文本到电脑，参数 serial、text，可选 dir"),
     ("info", "读取设备信息，参数 serial"),
     ("wm_size", "读取屏幕分辨率，参数 serial"),
     ("apps", "列出应用，参数 serial，可选 meta=true 加载名称与版本（首次较慢），默认快速列表"),
@@ -864,7 +876,7 @@ const ADB_ACTION_DOCS: &[(&str, &str)] = &[
     ("appperms", "读取应用权限，参数 serial、pkg"),
     ("appcomps", "读取应用组件，参数 serial、pkg"),
     ("appperm", "授予或撤销应用权限，参数 serial、pkg、perm、op=grant|revoke"),
-    ("app", "应用操作，参数 serial、pkg，op=install|uninstall|open|clear|freeze|unfreeze|force-stop|export，install 需 path，open 可带 activity，export 需 apk 与 dir"),
+    ("app", "应用操作，参数 serial、pkg，op=install|install_cancel|uninstall|open|clear|freeze|unfreeze|force-stop|export，install 需 path，open 可带 activity，export 需 apk 与 dir"),
     ("processes", "列出进程，参数 serial，可选 meta=true 加载应用名称（首次较慢），默认快速列表"),
     ("kill", "结束进程，参数 serial、pid"),
     ("procinfo", "读取进程详情，参数 serial、pid"),
@@ -877,6 +889,9 @@ const ADB_ACTION_DOCS: &[(&str, &str)] = &[
     ("reboot", "重启设备，参数 serial、mode=normal|recovery|fastboot|bootloader|sideload|edl|poweroff|softpoweroff"),
     ("partitions", "读取分区列表，参数 serial"),
     ("backup_start", "开始分区备份，参数 serial、dev、name、total、dir 可选"),
+    ("restore_start", "开始分区镜像还原（需设备 Root），参数 serial、name 分区名、dev 设备路径可选、image 电脑上的镜像文件路径"),
+    ("app_data_backup", "备份应用数据到电脑（需设备 Root），参数 serial、pkg、dir 可选保存目录"),
+    ("app_data_restore", "从备份文件恢复应用数据（需设备 Root），参数 serial、pkg、image 备份文件路径"),
     ("backup_job", "查询备份任务，参数 id"),
     ("backup_cancel", "取消备份任务，参数 id"),
     ("jobs", "列出备份任务"),
@@ -897,19 +912,21 @@ const ADB_ACTION_DOCS: &[(&str, &str)] = &[
 
 fn adb_action_perm(action: &str) -> Option<&'static str> {
     match action {
-        "devices" | "find" | "info" | "wm_size" | "apps" | "foreground" | "appinfo" | "appperms"
+        "devices" | "find" | "mdns" | "info" | "wm_size" | "apps" | "foreground" | "appinfo" | "appperms"
         | "appcomps" | "processes" | "procinfo" | "ls" | "partitions" | "jobs" | "backup_job"
-        | "scrcpy_status" | "link_test" | "cursor" | "record_status" => Some("adbView"),
-        "connect" => Some("adbReconnect"),
+        | "scrcpy_status" | "link_test" | "cursor" | "record_status" | "logcat_poll"
+        | "logcat_clear" | "logcat_save" | "edl_scan" | "apk_analyze" => Some("adbView"),
+        "connect" | "pair" | "forward" | "reverse" => Some("adbReconnect"),
+        "fastboot" => Some("adbReboot"),
         "disconnect" => Some("adbControl"),
-        "appperm" | "app" => Some("adbApp"),
+        "appperm" | "app" | "apk_sign" | "apk_keygen" => Some("adbApp"),
         "file" => Some("adbFile"),
         "kill" => Some("adbProcess"),
         "input" => Some("adbInput"),
         "shell" => Some("adbShell"),
         "screenshot" | "shot_save" => Some("adbScreenshot"),
         "reboot" => Some("adbReboot"),
-        "backup_start" | "backup_cancel" => Some("adbBackup"),
+        "backup_start" | "backup_cancel" | "restore_start" | "app_data_backup" | "app_data_restore" => Some("adbBackup"),
         "scrcpy_start" | "scrcpy_stop" | "scrcpy_place" | "scrcpy_detach" | "scrcpy_attach" => {
             Some("adbScreen")
         }
@@ -921,8 +938,9 @@ fn adb_action_perm(action: &str) -> Option<&'static str> {
 fn adb_action_needs_serial(action: &str) -> bool {
     !matches!(
         action,
-        "devices" | "connect" | "disconnect" | "find" | "jobs" | "cursor" | "scrcpy_status"
-            | "backup_job" | "backup_cancel"
+        "devices" | "connect" | "disconnect" | "find" | "pair" | "mdns" | "jobs" | "cursor" | "scrcpy_status"
+            | "backup_job" | "backup_cancel" | "forward" | "reverse" | "fastboot" | "edl_scan" | "apk_analyze"
+            | "apk_sign" | "apk_keygen"
     )
 }
 
@@ -1274,7 +1292,7 @@ async fn wait_action(api: &Api, id: i64) -> Option<(bool, String)> {
 const MCP_TOOLS: &str = r#"{"tools":[
 {"name":"onlylink_state","description":"读取 ONLYLINK 当前状态：模式、会话列表（含每会话最近终端片段）、串口端口、ADB 设备与已保存的卡片。","inputSchema":{"type":"object","properties":{}}},
 {"name":"onlylink_adb","description":"读取 ADB 已保存设备与当前在线设备列表，需要 ADB「查看信息」权限。","inputSchema":{"type":"object","properties":{}}},
-{"name":"onlylink_adb_exec","description":"执行完整 ADB 操作，参数与 ONLYLINK ADB 后端动作一致，需要 ADB「查看信息」，并按操作分别需要 ADB「Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏」或「连接设备 / 断开连接」权限。action 支持 devices/connect/disconnect/find/info/wm_size/apps/foreground/appinfo/appperms/appcomps/appperm/app/processes/kill/procinfo/input/shell/screenshot/ls/file/shot_save/reboot/partitions/backup_start/backup_job/backup_cancel/jobs/scrcpy_start/scrcpy_stop/scrcpy_status/scrcpy_place/scrcpy_detach/scrcpy_attach/link_test/cursor/record_start/record_stop/record_status/record_save/record_discard。常见参数：serial 设备序列号；app 配 op=install|uninstall|open|clear|freeze|unfreeze|force-stop|export 与 pkg；file 配 op=mkdir|remove|rename|touch|chmod|push|pull；shell 配 cmd。","inputSchema":{"type":"object","properties":{"action":{"type":"string","description":"ADB 动作名，如 shell、apps、app、ls、file、info、processes、kill、input、screenshot、reboot"},"serial":{"type":"string","description":"设备序列号，如 192.168.1.5:5555"},"addr":{"type":"string","description":"ADB 地址，用于 connect / disconnect"},"cmd":{"type":"string","description":"shell 或 input 命令"},"root":{"type":"boolean","description":"shell 是否使用 Root 执行"},"timeout":{"type":"integer","description":"shell 超时毫秒，1000-600000"},"op":{"type":"string","description":"app 或 file 的子操作"},"pkg":{"type":"string","description":"应用包名"},"perm":{"type":"string","description":"权限名"},"activity":{"type":"string","description":"应用 Activity"},"path":{"type":"string","description":"设备路径"},"local":{"type":"string","description":"电脑本地路径"},"remote":{"type":"string","description":"设备路径"},"from":{"type":"string","description":"原路径"},"to":{"type":"string","description":"目标路径"},"mode":{"type":"string","description":"chmod 模式或 reboot 模式"},"dir":{"type":"string","description":"保存目录"},"name":{"type":"string","description":"名称"},"pid":{"type":"integer","description":"进程 PID"},"id":{"type":"string","description":"备份任务 ID"},"meta":{"type":"boolean","description":"apps / processes 是否加载名称与版本，默认 false 快速返回"},"params":{"type":"object","description":"其他附加参数对象"}},"required":["action"]}},
+{"name":"onlylink_adb_exec","description":"执行完整 ADB 操作，参数与 ONLYLINK ADB 后端动作一致，需要 ADB「查看信息」，并按操作分别需要 ADB「Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏」或「连接设备 / 断开连接」权限。action 支持 devices/connect/disconnect/find/pair/mdns/info/wm_size/apps/foreground/appinfo/appperms/appcomps/appperm/app/processes/kill/procinfo/input/shell/screenshot/ls/file/shot_save/reboot/partitions/backup_start/backup_job/backup_cancel/jobs/restore_start/app_data_backup/app_data_restore/apk_sign/apk_keygen/scrcpy_start/scrcpy_stop/scrcpy_status/scrcpy_place/scrcpy_detach/scrcpy_attach/link_test/cursor/record_start/record_stop/record_status/record_save/record_discard/logcat_poll/logcat_clear/logcat_save。常见参数：serial 设备序列号；app 配 op=install|install_cancel|uninstall|open|clear|freeze|unfreeze|force-stop|export 与 pkg；file 配 op=mkdir|remove|rename|touch|chmod|push|pull；shell 配 cmd。新增操作参数：apk_sign 配 path/out/ks/ks_alias/ks_pass/key_pass/tool；apk_keygen 配 keystore/alias/store_pass/key_pass/dname/exe；restore_start 配 serial/name/dev/image；app_data_backup 配 serial/pkg/dir；app_data_restore 配 serial/pkg/image。","inputSchema":{"type":"object","properties":{"action":{"type":"string","description":"ADB 动作名，如 shell、apps、app、ls、file、info、processes、kill、input、screenshot、reboot"},"serial":{"type":"string","description":"设备序列号，如 192.168.1.5:5555"},"addr":{"type":"string","description":"ADB 地址，用于 connect / disconnect"},"cmd":{"type":"string","description":"shell 或 input 命令"},"root":{"type":"boolean","description":"shell 是否使用 Root 执行"},"timeout":{"type":"integer","description":"shell 超时毫秒，1000-600000"},"op":{"type":"string","description":"app 或 file 的子操作"},"pkg":{"type":"string","description":"应用包名"},"perm":{"type":"string","description":"权限名"},"activity":{"type":"string","description":"应用 Activity"},"path":{"type":"string","description":"设备路径"},"local":{"type":"string","description":"电脑本地路径"},"remote":{"type":"string","description":"设备路径"},"from":{"type":"string","description":"原路径"},"to":{"type":"string","description":"目标路径"},"mode":{"type":"string","description":"chmod 模式或 reboot 模式"},"dir":{"type":"string","description":"保存目录"},"name":{"type":"string","description":"名称"},"pid":{"type":"integer","description":"进程 PID"},"id":{"type":"string","description":"备份任务 ID"},"meta":{"type":"boolean","description":"apps / processes 是否加载名称与版本，默认 false 快速返回"},"params":{"type":"object","description":"其他附加参数对象"}},"required":["action"]}},
 {"name":"onlylink_adb_shell","description":"在指定 ADB 设备上直接执行 Shell 命令并返回输出，可执行 pm disable-user 禁用应用、pm enable 启用应用、ls、cat 等，需要 ADB「查看信息」和「Shell 命令」权限。","inputSchema":{"type":"object","properties":{"serial":{"type":"string","description":"设备序列号"},"cmd":{"type":"string","description":"要执行的 Shell 命令"},"timeout":{"type":"integer","description":"超时毫秒，1000-600000"},"root":{"type":"boolean","description":"是否使用 Root 执行"}},"required":["serial","cmd"]}},
 {"name":"onlylink_terminal","description":"读取某个 SSH、串口或 ADB Shell 会话最近 80 行终端文本，需要对应类型的查看信息权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer","description":"会话编号，取自 onlylink_state 的 sessions[].no"}},"required":["no"]}},
 {"name":"onlylink_send","description":"向已连接的 SSH、串口或 ADB Shell 会话发送命令/指令（自动补回车或换行），需要对应类型的发送权限。","inputSchema":{"type":"object","properties":{"no":{"type":"integer"},"text":{"type":"string"}},"required":["no","text"]}},

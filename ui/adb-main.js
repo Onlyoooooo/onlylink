@@ -53,6 +53,9 @@ let lastDevSig = '';
 let pollBusy = false;
 let editAddr = null;
 let findRows = [];
+let mdnsRows = [];
+let pairBusy = false;
+let mdnsBusy = false;
 
 function deviceInfo(d){ return d && d.state === 'device'; }
 
@@ -133,6 +136,7 @@ function adbColumnInner(){
   return '<div class="session-col-head">' +
       '<span class="session-col-title">ADB</span><span class="session-col-count">' + cards.length + '</span>' +
       '<span class="adb-col-acts">' +
+        '<button class="adb-head-btn adb-head-text" data-adb-act="batch" type="button" title="多设备批量任务" aria-label="批量任务">批量</button>' +
         '<button class="adb-head-btn" data-adb-act="add" type="button" title="添加 ADB 地址" aria-label="添加 ADB 地址">＋</button>' +
         '<button class="adb-head-btn adb-head-find' + findingCls + '" data-adb-act="find" type="button" title="查找局域网 ADB 设备" aria-label="查找">' + ADB_FIND_SVG + '</button>' +
       '</span>' +
@@ -252,11 +256,267 @@ function openAdbModal(addr){
   $('adbNote').value = h ? (h.note || '') : '';
   $('adbSave').textContent = h ? '保存修改' : '保存并连接';
   $('adbFindList').innerHTML = '<div class="adb-add-find-empty">点击「扫描」自动发现同一局域网内开启 ADB 的设备。</div>';
+  $('adbPairAddr').value = '';
+  $('adbPairCode').value = '';
+  $('adbMdnsList').innerHTML = '<div class="adb-add-find-empty">开启设备「无线调试」后点击「发现服务」，或手动输入配对页面显示的地址与配对码。</div>';
   findRows = [];
+  mdnsRows = [];
   $('adbModal').hidden = false;
   setTimeout(()=>{ if (h) $('adbNote').focus(); else $('adbAddr').focus(); }, 40);
 }
-function closeAdbModal(){ if ($('adbModal')) $('adbModal').hidden = true; editAddr = null; findRows = []; }
+function closeAdbModal(){ if ($('adbModal')) $('adbModal').hidden = true; editAddr = null; findRows = []; mdnsRows = []; }
+function renderMdnsRows(items){
+  const list = $('adbMdnsList');
+  mdnsRows = (items || []).filter((x)=>x && x.addr);
+  if (!mdnsRows.length){
+    list.innerHTML = '<div class="adb-add-find-empty">未发现无线调试服务。请确认设备与电脑处于同一局域网，且已打开「无线调试」。</div>';
+    return;
+  }
+  list.innerHTML = mdnsRows.map((x, i)=>{
+    const tag = x.connect ? '连接服务' : x.pairing ? '配对服务' : '服务';
+    const act = x.pairing ? '填入配对地址' : x.connect ? '填入连接地址' : '填入';
+    const cls = x.connect ? 'green' : '';
+    return '<div class="adb-mdns-row">' +
+      '<span class="mono">' + escH(x.addr) + '</span>' +
+      '<span class="adb-tag ' + cls + '">' + tag + '</span>' +
+      '<span class="adb-spacer"></span>' +
+      '<button class="mini-btn" data-adb-mdns="' + i + '" type="button">' + act + '</button>' +
+      '</div>';
+  }).join('');
+}
+async function startMdns(){
+  const btn = $('adbMdnsBtn');
+  if (!btn || mdnsBusy) return;
+  mdnsBusy = true;
+  btn.disabled = true;
+  btn.textContent = '发现中…';
+  const r = await rawApi('mdns', {});
+  mdnsBusy = false;
+  btn.disabled = false;
+  btn.textContent = '发现服务';
+  if (!r || !r.ok){
+    $('adbMdnsList').innerHTML = '<div class="adb-add-find-empty">' + escH((r && (r.error || r.msg)) || '发现服务失败') + '</div>';
+    return;
+  }
+  renderMdnsRows(r.items || []);
+  const n = (r.items || []).filter((x)=>x && x.connect).length;
+  say(n ? ('发现 ' + n + ' 个无线调试连接服务') : '未发现无线调试连接服务', n ? 'ok' : '');
+}
+async function startPair(){
+  const btn = $('adbPairBtn');
+  if (!btn || pairBusy) return;
+  const addr = ($('adbPairAddr').value || '').trim().replace(/\s+/g, '');
+  const code = ($('adbPairCode').value || '').trim().replace(/\s+/g, '');
+  if (!addr || !/^[^:]+:\d{1,5}$/.test(addr)){ say('请输入配对地址，例如 192.168.2.72:41234', 'err'); $('adbPairAddr').focus(); return; }
+  if (!code){ say('请输入设备屏幕上的配对码', 'err'); $('adbPairCode').focus(); return; }
+  pairBusy = true;
+  btn.disabled = true;
+  btn.textContent = '配对中…';
+  const r = await rawApi('pair', { addr, code });
+  pairBusy = false;
+  btn.disabled = false;
+  btn.textContent = '配对';
+  if (!r || !r.ok){
+    say((r && (r.error || r.msg)) || '配对失败', 'err');
+    return;
+  }
+  renderMdnsRows(r.items || []);
+  if (r.connect){
+    $('adbAddr').value = r.connect;
+    say('配对成功，已填入连接地址 ' + r.connect, 'ok');
+    $('adbNote').focus();
+  } else {
+    say('配对成功，请在设备无线调试页面查看连接端口并填入设备地址', 'ok');
+  }
+}
+
+let batchRunning = false;
+let batchSelected = new Set();
+function batchDevices(){
+  return devices.filter((d)=>d && d.serial && d.state === 'device');
+}
+function batchModalOpen(){ const m = $('adbBatchModal'); return m && !m.hidden; }
+function batchOnlineCount(){
+  const list = batchDevices();
+  if ($('adbBatchCount')) $('adbBatchCount').textContent = batchSelected.size + ' / ' + list.length + ' 台';
+}
+function renderBatchDevs(){
+  const box = $('adbBatchDevs');
+  if (!box) return;
+  const list = batchDevices();
+  if (!list.length){
+    box.innerHTML = '<div class="adb-batch-empty">暂无在线 ADB 设备</div>';
+    batchOnlineCount();
+    return;
+  }
+  box.innerHTML = list.map((d)=>{
+    const name = (d.model || '').trim() || (loadHosts().find((h)=>h.addr === d.serial) || {}).note || d.serial;
+    return '<label class="adb-batch-dev"><input type="checkbox" data-adb-bdev="' + escH(d.serial) + '"' + (batchSelected.has(d.serial) ? ' checked' : '') + ' />' +
+      '<span class="adb-batch-name">' + escH(name) + '</span><span class="adb-batch-addr">' + escH(d.serial) + '</span></label>';
+  }).join('');
+  batchOnlineCount();
+}
+function batchSelectAll(on){
+  batchSelected = new Set(on ? batchDevices().map((d)=>d.serial) : []);
+  renderBatchDevs();
+}
+function updateBatchType(){
+  const type = ($('adbBatchType') && $('adbBatchType').value) || 'shell';
+  $('adbBatchShellRow').hidden = type !== 'shell';
+  $('adbBatchInstallRow').hidden = type !== 'install';
+  $('adbBatchUninstallRow').hidden = type !== 'uninstall';
+  $('adbBatchPushRow').hidden = type !== 'push';
+  $('adbBatchPushRow2').hidden = type !== 'push';
+  $('adbBatchShotRow').hidden = type !== 'screenshot';
+  if ($('adbBatchRecSecRow')) $('adbBatchRecSecRow').hidden = type !== 'record';
+  if ($('adbBatchRecDirRow')) $('adbBatchRecDirRow').hidden = type !== 'record';
+}
+function openBatchModal(){
+  if (!$('adbBatchModal')) return;
+  const list = batchDevices();
+  if (!list.length){ say('暂无在线 ADB 设备', 'err'); return; }
+  batchSelected = new Set(list.map((d)=>d.serial));
+  batchRunning = false;
+  $('adbBatchResults').hidden = true;
+  $('adbBatchResults').innerHTML = '';
+  $('adbBatchSum').textContent = '';
+  $('adbBatchRun').disabled = false;
+  if ($('adbBatchType')) $('adbBatchType').value = 'shell';
+  updateBatchType();
+  renderBatchDevs();
+  $('adbBatchModal').hidden = false;
+}
+function closeBatchModal(){ if (batchRunning) return; if ($('adbBatchModal')) $('adbBatchModal').hidden = true; }
+async function batchPickInto(inputId, kind){
+  const url = kind === 'folder' ? '/pickfolder' : '/pickfile';
+  const r = await fetch(url).then((x)=>x.json()).catch(()=>({ok:0}));
+  if (r && r.ok && r.path && $(inputId)) $(inputId).value = r.path;
+}
+async function runBatch(){
+  if (batchRunning) return;
+  const serials = batchDevices().map((d)=>d.serial).filter((s)=>batchSelected.has(s));
+  if (!serials.length){ say('请先选择在线设备', 'err'); return; }
+  const type = ($('adbBatchType') && $('adbBatchType').value) || 'shell';
+  const params = {};
+  if (type === 'shell'){
+    const cmd = ($('adbBatchCmd').value || '').trim();
+    if (!cmd){ say('请输入要执行的命令', 'err'); $('adbBatchCmd').focus(); return; }
+    params.cmd = cmd;
+  } else if (type === 'install'){
+    const path = ($('adbBatchApk').value || '').trim();
+    if (!path){ say('请选择 APK 文件', 'err'); return; }
+    params.path = path;
+  } else if (type === 'uninstall'){
+    const pkg = ($('adbBatchPkg').value || '').trim();
+    if (!pkg){ say('请输入应用包名', 'err'); $('adbBatchPkg').focus(); return; }
+    params.pkg = pkg;
+  } else if (type === 'push'){
+    const local = ($('adbBatchLocal').value || '').trim();
+    const remote = ($('adbBatchRemote').value || '').trim() || '/sdcard/Download/';
+    if (!local){ say('请选择本地文件', 'err'); return; }
+    params.local = local;
+    params.remote = remote;
+    params.name = local.split(/[\\/]/).pop() || '';
+  } else if (type === 'screenshot'){
+    params.dir = ($('adbBatchDir').value || '').trim();
+  } else if (type === 'record'){
+    params.sec = Math.max(1, Math.min(180, parseInt(($('adbBatchRecSec').value || '').trim(), 10) || 5));
+    params.dir = ($('adbBatchRecDir').value || '').trim();
+  }
+  batchRunning = true;
+  $('adbBatchRun').disabled = true;
+  const box = $('adbBatchResults');
+  box.hidden = false;
+  box.innerHTML = '';
+  const rows = serials.map((serial)=>{
+    const row = document.createElement('div');
+    row.className = 'adb-batch-res';
+    const dev = document.createElement('span');
+    dev.className = 'adb-batch-res-dev';
+    dev.textContent = serial;
+    const st = document.createElement('span');
+    st.className = 'adb-batch-res-st';
+    st.textContent = '等待';
+    const msg = document.createElement('span');
+    msg.className = 'adb-batch-res-msg';
+    row.appendChild(dev); row.appendChild(st); row.appendChild(msg);
+    box.appendChild(row);
+    return { serial, el:row, stEl:st, msgEl:msg };
+  });
+  let okCount = 0;
+  let failCount = 0;
+  if (type === 'record'){
+    const started = [];
+    for (const row of rows){
+      row.el.className = 'adb-batch-res run';
+      row.stEl.textContent = '录制中';
+      const r = await rawApi('record_start', { serial: row.serial });
+      if (r && r.ok){
+        row.rec = r;
+        started.push(row);
+      } else {
+        failCount++;
+        row.el.className = 'adb-batch-res err';
+        row.stEl.textContent = '失败';
+        const full = String((r && (r.error || r.msg)) || '启动录屏失败');
+        row.msgEl.textContent = full.replace(/\s+/g, ' ').trim().slice(0, 240);
+        row.msgEl.title = full.slice(0, 2000);
+      }
+    }
+    for (let left = params.sec; left > 0; left--){
+      if ($('adbBatchSum')) $('adbBatchSum').textContent = '正在录屏，剩余 ' + left + ' 秒…';
+      await new Promise((res)=>setTimeout(res, 1000));
+    }
+    for (const row of started){
+      row.stEl.textContent = '保存中';
+      const stop = await rawApi('record_stop', { serial: row.serial });
+      let r = stop;
+      if (stop && stop.ok){
+        r = await rawApi('record_save', { serial: row.serial, remote: stop.remote, name: stop.name, dir: params.dir || undefined });
+      }
+      const ok = !!(r && r.ok);
+      if (ok) okCount++; else failCount++;
+      row.el.className = 'adb-batch-res ' + (ok ? 'ok' : 'err');
+      row.stEl.textContent = ok ? '成功' : '失败';
+      const full = String((r && (ok ? (r.path || r.msg || '完成') : (r.error || r.msg || '保存录屏失败'))) || '');
+      const oneLine = full.replace(/\s+/g, ' ').trim();
+      row.msgEl.textContent = oneLine.length > 240 ? oneLine.slice(0, 240) + '…' : oneLine;
+      row.msgEl.title = full.slice(0, 2000);
+    }
+    batchRunning = false;
+    $('adbBatchRun').disabled = false;
+    $('adbBatchSum').textContent = '完成：成功 ' + okCount + ' / 失败 ' + failCount;
+    say('批量录屏完成：成功 ' + okCount + '，失败 ' + failCount, failCount ? 'err' : 'ok');
+    refreshDevices(true);
+    return;
+  }
+  for (const row of rows){
+    row.el.className = 'adb-batch-res run';
+    row.stEl.textContent = '进行中';
+    let r;
+    if (type === 'shell') r = await rawApi('shell', { serial:row.serial, cmd:params.cmd });
+    else if (type === 'install') r = await rawApi('app', { serial:row.serial, op:'install', path:params.path });
+    else if (type === 'uninstall') r = await rawApi('app', { serial:row.serial, op:'uninstall', pkg:params.pkg });
+    else if (type === 'push'){
+      let remote = params.remote;
+      if (remote.endsWith('/') && params.name) remote += params.name;
+      r = await rawApi('file', { serial:row.serial, op:'push', local:params.local, remote });
+    } else if (type === 'screenshot') r = await rawApi('shot_save', { serial:row.serial, dir:params.dir || undefined });
+    const ok = !!(r && r.ok);
+    if (ok) okCount++; else failCount++;
+    row.el.className = 'adb-batch-res ' + (ok ? 'ok' : 'err');
+    row.stEl.textContent = ok ? '成功' : '失败';
+    const full = String((r && (ok ? (r.path || r.msg || r.output || '完成') : (r.error || r.msg || '失败'))) || '');
+    const oneLine = full.replace(/\s+/g, ' ').trim();
+    row.msgEl.textContent = oneLine.length > 240 ? oneLine.slice(0, 240) + '…' : oneLine;
+    row.msgEl.title = full.slice(0, 2000);
+  }
+  batchRunning = false;
+  $('adbBatchRun').disabled = false;
+  $('adbBatchSum').textContent = '完成：成功 ' + okCount + ' / 失败 ' + failCount;
+  say('批量任务完成：成功 ' + okCount + '，失败 ' + failCount, failCount ? 'err' : 'ok');
+  refreshDevices(true);
+}
 
 function submitAdbModal(){
   const raw = $('adbAddr').value.trim();
@@ -353,6 +613,22 @@ async function searchLan(opts){
 }
 
 document.addEventListener('click', (e)=>{
+  const mdnsBtn = e.target.closest('[data-adb-mdns]');
+  if (mdnsBtn && modalOpen()){
+    const item = mdnsRows[+mdnsBtn.dataset.adbMdns];
+    if (item){
+      if (item.pairing){
+        $('adbPairAddr').value = item.addr;
+        $('adbPairCode').focus();
+      } else {
+        const addr = normAddr(item.addr);
+        if (addr) $('adbAddr').value = addr;
+        $('adbNote').focus();
+      }
+      say('已填入 ' + item.addr, 'ok');
+    }
+    return;
+  }
   const findBtn = e.target.closest('[data-adb-find]');
   if (findBtn && modalOpen()){
     const f = findRows[+findBtn.dataset.adbFind];
@@ -376,6 +652,7 @@ document.addEventListener('click', (e)=>{
     ensureAdbStarted();
     const act = btn.dataset.adbAct;
     if (act === 'add'){ e.preventDefault(); openAdbModal(null); }
+    else if (act === 'batch'){ e.preventDefault(); openBatchModal(); }
     else if (act === 'find'){ e.preventDefault(); if (!finding) searchLan(); }
     else if (act === 'open'){ e.preventDefault(); openAdbWindow(btn.dataset.serial); }
     else if (act === 'disconnect'){
@@ -397,11 +674,26 @@ document.addEventListener('click', (e)=>{
     }
     return;
   }
+  const bmod = $('adbBatchModal');
+  if (bmod && !bmod.hidden && e.target.closest && e.target.closest('#adbBatchModal')){
+    const t = e.target;
+    if (t.id === 'adbBatchX' || t.id === 'adbBatchClose' || t.id === 'adbBatchModal'){ closeBatchModal(); return; }
+    if (t.id === 'adbBatchAll'){ batchSelectAll(true); return; }
+    if (t.id === 'adbBatchNone'){ batchSelectAll(false); return; }
+    if (t.id === 'adbBatchApkPick'){ batchPickInto('adbBatchApk', 'file'); return; }
+    if (t.id === 'adbBatchLocalPick'){ batchPickInto('adbBatchLocal', 'file'); return; }
+    if (t.id === 'adbBatchDirPick'){ batchPickInto('adbBatchDir', 'folder'); return; }
+    if (t.id === 'adbBatchRecDirPick'){ batchPickInto('adbBatchRecDir', 'folder'); return; }
+    if (t.id === 'adbBatchRun'){ runBatch(); return; }
+    return;
+  }
   if (modalOpen()){
     const t = e.target;
     if (t.id === 'adbModal' || t.id === 'adbModalX' || t.id === 'adbCancel' || t.closest('#adbModalX') || t.closest('#adbCancel')){ closeAdbModal(); return; }
     if (t.id === 'adbSave' || t.closest('#adbSave')){ submitAdbModal(); return; }
     if (t.id === 'adbFindBtn' || t.closest('#adbFindBtn')){ startFind(); return; }
+    if (t.id === 'adbMdnsBtn' || t.closest('#adbMdnsBtn')){ startMdns(); return; }
+    if (t.id === 'adbPairBtn' || t.closest('#adbPairBtn')){ startPair(); return; }
   }
   const card = e.target.closest && e.target.closest('.adb-session-card');
   if (card && (!e.target.closest('button'))){
@@ -409,10 +701,26 @@ document.addEventListener('click', (e)=>{
     if (card.closest('#sessionList')) handleCard(card);
   }
 });
+document.addEventListener('change', (e)=>{
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.matches && t.matches('[data-adb-bdev]')){
+    const serial = t.dataset.adbBdev;
+    if (t.checked) batchSelected.add(serial); else batchSelected.delete(serial);
+    batchOnlineCount();
+    return;
+  }
+  if (t.id === 'adbBatchType') updateBatchType();
+});
 document.addEventListener('keydown', (e)=>{
+  if (batchModalOpen()){
+    if (e.key === 'Escape') closeBatchModal();
+    return;
+  }
   if (!modalOpen()) return;
   if (e.key === 'Escape'){ closeAdbModal(); return; }
   if (e.key === 'Enter' && (e.target && (e.target.id === 'adbAddr' || e.target.id === 'adbNote'))){ e.preventDefault(); submitAdbModal(); }
+  if (e.key === 'Enter' && (e.target && (e.target.id === 'adbPairAddr' || e.target.id === 'adbPairCode'))){ e.preventDefault(); startPair(); }
 });
 
 window.__adbColumnHtml = adbColumnInner;

@@ -63,6 +63,38 @@
 .adb-add-find-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .adb-add-find-list{margin-top:8px;max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
 .adb-add-find-empty{font-size:12px;color:var(--text-faint);padding:8px 2px;line-height:1.6}
+.adb-add-pair{border:1px solid var(--border);border-radius:7px;padding:10px 12px;background:var(--panel-2)}
+.adb-pair-row{display:flex;align-items:center;gap:6px;margin-top:8px}
+.adb-pair-row .modal-input{height:30px;min-width:0}
+.adb-pair-row #adbPairAddr{flex:1 1 auto}
+.adb-pair-row .adb-pair-code{flex:0 0 104px;width:104px;text-align:center}
+.adb-pair-row #adbPairBtn{flex:0 0 auto;height:30px;min-width:56px}
+.adb-mdns-list{max-height:116px}
+.adb-mdns-row{display:flex;align-items:center;gap:8px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:12px}
+.adb-mdns-row .mono{font-family:"Cascadia Mono",Consolas,monospace}
+.adb-mdns-row .adb-tag{flex:0 0 auto}
+.adb-head-btn.adb-head-text{width:auto;padding:0 8px;font-size:12px;letter-spacing:0}
+.adb-batch-card{width:520px;max-width:94vw}
+.adb-batch-head{display:flex;align-items:center;gap:8px}
+.adb-batch-head .modal-label{flex:0 0 auto}
+.adb-batch-count{font-size:12px;color:var(--text-faint)}
+.adb-batch-devs,.adb-batch-results{display:flex;flex-direction:column;gap:4px;max-height:160px;overflow-y:auto;border:1px solid var(--border-soft);border-radius:7px;padding:6px 8px;background:var(--panel-2)}
+.adb-batch-devs[hidden],.adb-batch-results[hidden]{display:none}
+.adb-batch-dev{display:flex;align-items:center;gap:8px;padding:4px 4px;border-radius:5px;font-size:13px;cursor:pointer}
+.adb-batch-dev:hover{background:var(--hover)}
+.adb-batch-dev .adb-batch-name{font-weight:600}
+.adb-batch-dev .adb-batch-addr{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;color:var(--text-faint)}
+.adb-batch-empty{font-size:12px;color:var(--text-faint);padding:8px 2px}
+.adb-batch-field{display:flex;flex-direction:column;gap:6px}
+.adb-batch-field[hidden]{display:none}
+.adb-batch-sum{font-size:12px;color:var(--text-dim);white-space:nowrap}
+.adb-batch-res{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.5;padding:3px 2px}
+.adb-batch-res .adb-batch-res-dev{flex:0 0 150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"Cascadia Mono",Consolas,monospace;color:var(--text-dim)}
+.adb-batch-res .adb-batch-res-st{flex:0 0 54px;font-weight:600}
+.adb-batch-res.ok .adb-batch-res-st{color:var(--green)}
+.adb-batch-res.err .adb-batch-res-st{color:var(--red)}
+.adb-batch-res.run .adb-batch-res-st{color:var(--accent)}
+.adb-batch-res .adb-batch-res-msg{flex:1 1 auto;min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--text-dim);max-height:48px;overflow:hidden}
 .adb-find-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:5px}
 .adb-find-row:hover{background:var(--accent-soft)}
 .adb-spacer{flex:1 1 auto}

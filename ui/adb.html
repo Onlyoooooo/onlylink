@@ -37,6 +37,8 @@
     <button class="adb-tab" data-tab="apps" type="button">应用管理</button>
     <button class="adb-tab" data-tab="procs" type="button">进程管理</button>
     <button class="adb-tab" data-tab="partitions" type="button">分区管理</button>
+    <button class="adb-tab" data-tab="logcat" type="button">日志</button>
+    <button class="adb-tab" data-tab="tools" type="button">工具</button>
   </nav>
 </div>
 
@@ -321,9 +323,75 @@
       <div class="adb-h">备份任务</div>
       <div id="jobList"><div class="adb-empty">暂无备份任务</div></div>
     </div>
+    <div class="adb-card">
+      <div class="adb-h">应用数据备份与恢复 <span class="adb-sub">需 Root · /data/data</span></div>
+      <div class="adb-row">
+        <input class="adb-input mono grow" id="appDataPkg" spellcheck="false" autocomplete="off" placeholder="应用包名，如 com.example.app" />
+        <button class="adb-btn small" id="appDataPick" type="button">选择应用</button>
+        <button class="adb-btn small" id="appDataBackup" type="button">备份数据</button>
+        <button class="adb-btn small danger" id="appDataRestore" type="button">恢复数据</button>
+      </div>
+      <div class="adb-sub" id="appDataHint">备份会保存为本地 tar 文件；恢复会覆盖该应用数据，请确认备份文件与包名匹配。</div>
+    </div>
     <div class="adb-card adb-emmc-card">
-      <div class="adb-h">eMMC 健康 <span class="adb-spacer"></span><span class="adb-sub">只读检测</span></div>
+      <div class="adb-h">eMMC / UFS 健康 <span class="adb-spacer"></span><span class="adb-sub">只读检测</span></div>
       <div id="ovEmmc"></div>
+    </div>
+  </section>
+
+  <section class="adb-pane adb-pane-logcat" data-pane="logcat">
+    <div class="adb-row adb-log-toolbar">
+      <select class="adb-select" id="logLevel" title="日志级别">
+        <option value="V">所有级别</option>
+        <option value="D">Debug 及以上</option>
+        <option value="I">Info 及以上</option>
+        <option value="W">Warn 及以上</option>
+        <option value="E">Error 及以上</option>
+        <option value="F">Fatal</option>
+      </select>
+      <input class="adb-input" id="logTag" placeholder="标签过滤（逗号分隔，可留空）" autocomplete="off" spellcheck="false" />
+      <input class="adb-input" id="logSearch" placeholder="关键字过滤" autocomplete="off" spellcheck="false" />
+      <label class="adb-log-auto"><input type="checkbox" id="logAuto" checked /> 自动刷新</label>
+      <span class="adb-spacer"></span>
+      <button class="adb-btn small" id="logRefresh" type="button">刷新</button>
+      <button class="adb-btn small" id="logClear" type="button" title="清空设备日志缓冲并清空当前显示">清空</button>
+      <button class="adb-btn small" id="logSave" type="button">保存</button>
+    </div>
+    <div class="adb-log-wrap" id="logWrap" tabindex="0">
+      <div class="adb-log-list" id="logList"><div class="adb-empty">正在读取日志…</div></div>
+    </div>
+    <div class="adb-log-foot"><span class="adb-sub" id="logStatus">未开启</span></div>
+  </section>
+
+  <section class="adb-pane" data-pane="tools">
+    <div class="adb-card adb-tools-card">
+      <div class="adb-h">端口转发 <span class="adb-sub">ADB forward / reverse</span><span class="adb-spacer"></span><select class="adb-select" id="fwdDir" title="转发方向"><option value="forward">forward · 电脑 → 设备</option><option value="reverse">reverse · 设备 → 电脑</option></select><button class="adb-btn small" id="fwdRefresh" type="button">刷新</button></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="fwdLocal" placeholder="本地端口，如 tcp:8080" autocomplete="off" spellcheck="false" /><span class="adb-sub">→</span><input class="adb-input mono grow" id="fwdRemote" placeholder="设备端口，如 tcp:8080" autocomplete="off" spellcheck="false" /><button class="adb-btn small" id="fwdAdd" type="button">添加</button><button class="adb-btn small danger" id="fwdClear" type="button">清空</button></div>
+      <div class="adb-sub" id="fwdStatus">—</div>
+      <div class="adb-tools-list" id="fwdList"><div class="adb-empty">暂无端口规则</div></div>
+    </div>
+    <div class="adb-card adb-tools-card">
+      <div class="adb-h">Fastboot / EDL <span class="adb-sub">刷机与下载模式</span><span class="adb-spacer"></span><button class="adb-btn small" id="edlScan" type="button">扫描设备</button></div>
+      <div class="adb-row adb-tools-row"><select class="adb-select" id="fbOp" title="Fastboot 操作"><option value="devices">列出设备</option><option value="reboot">重启</option><option value="reboot-bootloader">重启到 Bootloader</option><option value="continue">继续启动</option><option value="oem-edl">进入 EDL（oem edl）</option><option value="getvar">读取变量</option><option value="flash">刷写分区</option><option value="unlock">解锁（flashing unlock）</option><option value="oem">OEM 命令</option><option value="set-active">切换槽位</option></select><input class="adb-input mono" id="fbSerial" placeholder="序列号（可选）" autocomplete="off" spellcheck="false" /><input class="adb-input mono" id="fbArg1" placeholder="分区 / 变量 / 槽位 / OEM 参数" autocomplete="off" spellcheck="false" /><input class="adb-input mono grow" id="fbArg2" placeholder="镜像文件路径（flash 使用）" autocomplete="off" spellcheck="false" /><button class="adb-btn small" id="fbBrowse" type="button">选择镜像</button><button class="adb-btn small" id="fbRun" type="button">执行</button></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="fbExe" placeholder="fastboot.exe 路径（可选，留空自动查找 tools 与 PATH）" autocomplete="off" spellcheck="false" /></div>
+      <div class="adb-sub" id="fbStatus">—</div>
+      <div class="adb-tools-list" id="edlList" hidden></div>
+      <pre class="adb-tools-out" id="fbOut" hidden></pre>
+    </div>
+    <div class="adb-card adb-tools-card">
+      <div class="adb-h">APK 深度分析 <span class="adb-sub">本地 APK 解析</span><span class="adb-spacer"></span><button class="adb-btn small" id="apkPick" type="button">选择 APK</button><button class="adb-btn small" id="apkRun" type="button">分析</button></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="apkPath" placeholder="本地 APK 文件路径" autocomplete="off" spellcheck="false" /><button class="adb-btn small" id="apkClear" type="button">清空</button></div>
+      <div class="adb-sub" id="apkStatus">—</div>
+      <div id="apkResult"></div>
+    </div>
+    <div class="adb-card adb-tools-card">
+      <div class="adb-h">APK 签名 <span class="adb-sub">apksigner · 本地签名</span><span class="adb-spacer"></span><button class="adb-btn small" id="apkSignPick" type="button">选择 APK</button><button class="adb-btn small" id="apkSignRun" type="button">开始签名</button></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="apkSignPath" placeholder="待签名 APK 文件路径" autocomplete="off" spellcheck="false" /></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="apkSignOut" placeholder="输出 APK 路径（留空自动生成 *_signed.apk）" autocomplete="off" spellcheck="false" /></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="apkSignKs" placeholder="密钥库路径（.jks / .keystore）" autocomplete="off" spellcheck="false" /><button class="adb-btn small" id="apkSignKsPick" type="button">选择密钥库</button><button class="adb-btn small" id="apkSignKeygen" type="button">生成密钥</button></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono" id="apkSignAlias" placeholder="密钥别名，默认 onlylink" autocomplete="off" spellcheck="false" value="onlylink" /><input class="adb-input mono" id="apkSignPass" type="password" placeholder="密钥库密码" autocomplete="off" /><input class="adb-input mono" id="apkSignKeyPass" type="password" placeholder="密钥密码（留空同密钥库密码）" autocomplete="off" /></div>
+      <div class="adb-row adb-tools-row"><input class="adb-input mono grow" id="apkSignTool" placeholder="apksigner.bat 路径（可选，留空自动查找 SDK / PATH）" autocomplete="off" spellcheck="false" /></div>
+      <div class="adb-sub" id="apkSignStatus">需要本机已安装 Android SDK Build-Tools，或填写 apksigner.bat 路径。无密钥时可先点击「生成密钥」。</div>
     </div>
   </section>
 
@@ -386,6 +454,30 @@
     <div class="modal-foot">
       <button class="mini-btn" id="recDiscard" type="button">不保存</button>
       <button class="mini-btn" id="recSave" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="appPickMask" hidden>
+  <div class="modal-card adb-backup-card app-pick-card">
+    <div class="modal-head">
+      <b>选择应用</b>
+      <span class="modal-x" id="appPickX">✕</span>
+    </div>
+    <div class="modal-body app-pick-body">
+      <div class="app-pick-tools">
+        <span class="adb-search-wrap adb-apps-search-wrap app-pick-search-wrap">
+          <input class="adb-input adb-apps-search" id="appPickSearch" spellcheck="false" autocomplete="off" placeholder="搜索应用名称 / 包名" />
+          <button class="adb-search-clear" id="appPickSearchClear" type="button" title="清空搜索" aria-label="清空搜索" hidden>×</button>
+        </span>
+        <button class="adb-btn small" id="appPickRefresh" type="button">刷新</button>
+      </div>
+      <div class="app-pick-list" id="appPickList"><div class="adb-empty"><span class="adb-loading"></span> 正在读取应用列表…</div></div>
+    </div>
+    <div class="modal-foot">
+      <span class="adb-sub" id="appPickCount"></span>
+      <span class="foot-flex"></span>
+      <button class="mini-btn" id="appPickCancel" type="button">取消</button>
     </div>
   </div>
 </div>
@@ -484,6 +576,7 @@
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/fit.js"></script>
 <script src="/adb-hl.js"></script>
+<script src="/controls.js"></script>
 <script src="/adb.js"></script>
 </body>
 </html>

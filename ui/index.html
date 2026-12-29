@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
-<title>ONLYLINK V10.0</title>
+<title>ONLYLINK V11.0</title>
 <link rel="stylesheet" href="/vendor/xterm.css" />
 <link rel="stylesheet" href="/vendor/cm/codemirror.min.css" />
 <link rel="stylesheet" href="/style.css" />
@@ -18,7 +18,7 @@
       <img src="/app-icon.png" alt="" draggable="false">
     </span>
     <span class="brand-name">ONLYLINK</span>
-    <span class="brand-ver" id="brandVersion">V10.0</span>
+    <span class="brand-ver" id="brandVersion">V11.0</span>
   </div>
 
   <div class="topbar-right">
@@ -74,6 +74,8 @@
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="3.4"/><path d="M11 12l8-8M16 4l3 3M14 6l2.4 2.4"/></svg>
     私钥
   </button>
+  <button class="btn btn-ghost" id="btnSshFwd" type="button" title="SSH 本地端口转发">转发</button>
+  <button class="btn btn-ghost" id="btnSshJump" type="button" title="SSH 跳板机（ProxyJump）">跳板</button>
   <button class="btn btn-ghost save-btn" id="btnSaveSession" type="button" disabled title="保存当前会话的主机、端口、用户名和密码 / 私钥到会话卡片">保存配置</button>
   <button class="btn conn-toggle" id="btnConnToggle" data-state="idle">
     <span class="conn-spin"></span><span class="btn-label">连接</span>
@@ -160,12 +162,76 @@
           </div>
         </div>
       </div>
+      <div class="serial-line-wrap" id="serialLineWrap">
+        <button class="mini-btn serial-toggle" id="btnSerialLine" type="button" title="DTR / RTS / Break 与信号线状态">线路</button>
+        <div class="serial-timed-pop serial-line-pop" id="serialLinePop" hidden>
+          <div class="serial-timed-head">
+            <span>线路控制</span>
+            <span class="serial-line-pins" id="serialLinePins">
+              <i class="serial-pin" id="serialPinCts">CTS</i>
+              <i class="serial-pin" id="serialPinDsr">DSR</i>
+              <i class="serial-pin" id="serialPinCd">CD</i>
+              <i class="serial-pin" id="serialPinRi">RI</i>
+            </span>
+          </div>
+          <div class="serial-line-switches">
+            <button class="mini-btn serial-line-switch on" id="serialDtrToggle" type="button" aria-pressed="true">DTR</button>
+            <button class="mini-btn serial-line-switch on" id="serialRtsToggle" type="button" aria-pressed="true">RTS</button>
+            <button class="mini-btn serial-line-break" id="serialBreakBtn" type="button" title="发送约 200ms 的 Break 信号">发送 Break</button>
+          </div>
+          <div class="modal-hint serial-line-hint"><span class="serial-line-hint-text">DTR / RTS 默认输出高电平，Break 会拉低 TX 约 200ms；信号灯随串口实时刷新。</span></div>
+        </div>
+      </div>
+      <div class="serial-proto-wrap" id="serialProtoWrap">
+        <button class="mini-btn serial-toggle" id="btnSerialProto" type="button" title="XMODEM / YMODEM / Modbus RTU">协议</button>
+        <div class="serial-timed-pop serial-proto-pop" id="serialProtoPop" hidden>
+          <div class="serial-timed-head">
+            <span>串口协议</span>
+            <b id="protoState">空闲</b>
+          </div>
+          <div class="serial-timed-row">
+            <label for="protoMode">模式</label>
+            <select class="serial-proto-input" id="protoMode">
+              <option value="xmodem_send">XMODEM 发送</option>
+              <option value="xmodem_recv">XMODEM 接收</option>
+              <option value="ymodem_send">YMODEM 发送</option>
+              <option value="ymodem_recv">YMODEM 接收</option>
+              <option value="modbus">Modbus RTU</option>
+            </select>
+          </div>
+          <div class="serial-timed-row" id="protoFileRow">
+            <label for="protoFile">文件</label>
+            <input id="protoFile" autocomplete="off" spellcheck="false" placeholder="选择或输入本地文件" />
+            <button class="mini-btn" id="protoFilePick" type="button">选择</button>
+          </div>
+          <div class="serial-timed-row" id="protoDirRow" hidden>
+            <label for="protoDir">目录</label>
+            <input id="protoDir" autocomplete="off" spellcheck="false" placeholder="留空保存到下载目录" />
+            <button class="mini-btn" id="protoDirPick" type="button">选择</button>
+          </div>
+          <div class="serial-proto-grid" id="protoModbus" hidden>
+            <label>从站<input class="serial-proto-input" id="protoUnit" type="number" min="1" max="247" value="1" /></label>
+            <label>功能<select class="serial-proto-input" id="protoFunc"><option value="read_holding">03 读保持寄存器</option><option value="read_input">04 读输入寄存器</option><option value="read_coils">01 读线圈</option><option value="read_discrete">02 读离散输入</option><option value="write_single">06 写单个寄存器</option><option value="write_multiple">16 写多个寄存器</option></select></label>
+            <label>地址<input class="serial-proto-input" id="protoAddr" type="number" min="0" max="65535" value="0" /></label>
+            <label>数量<input class="serial-proto-input" id="protoCount" type="number" min="1" max="2000" value="1" /></label>
+            <label>超时 ms<input class="serial-proto-input" id="protoTimeout" type="number" min="150" max="10000" value="800" /></label>
+            <label class="wide">写入数值<input class="serial-proto-input" id="protoValues" spellcheck="false" autocomplete="off" placeholder="单值或逗号分隔，如 100,200" /></label>
+          </div>
+          <div class="serial-timed-actions">
+            <button class="mini-btn primary" id="protoStart" type="button">开始</button>
+            <button class="mini-btn" id="protoCancelBtn" type="button" disabled>取消</button>
+          </div>
+          <div class="serial-proto-result" id="protoResult" hidden></div>
+        </div>
+      </div>
+      <button class="mini-btn serial-toggle" id="btnSerialMonitor" type="button" title="查看本机所有串口与已打开会话">多口</button>
       <span class="serial-stats" id="serialStats" hidden>RX 0 B · TX 0 B</span>
     </div>
     <button class="btn btn-ghost save-btn" id="btnSerialSave" type="button" disabled title="保存当前串口配置">保存配置</button>
   </div>
   <div class="serial-actions">
     <button class="btn serial-back-btn" id="btnSerialBack" type="button">SSH 终端</button>
+    <button class="btn btn-ghost serial-pause-btn" id="btnSerialPause" type="button" hidden title="暂停终端显示（串口仍在后台接收）">暂停</button>
     <button class="btn conn-toggle serial-conn" id="btnSerialConn" type="button" data-state="idle"><span class="conn-spin"></span><span class="btn-label">连接</span></button>
   </div>
 </section>
@@ -362,7 +428,10 @@
         <button class="tab-new" id="btnNewSession" type="button" title="新建会话">＋</button>
         <div class="tabs-tools">
           <span class="lat-badge" id="sessLatency" hidden title="SSH 连接延迟">-- ms</span>
-          <button class="mini-btn" id="btnCopyAll" type="button">复制</button>
+          <button class="mini-btn" id="btnSyncInput" type="button" title="多会话同步输入">同步</button>
+  <button class="mini-btn" id="btnTrigger" type="button" title="终端输出触发器">触发</button>
+  <button class="mini-btn" id="btnWorkflow" type="button" title="图形化批量工作流">工作流</button>
+  <button class="mini-btn" id="btnCopyAll" type="button">复制</button>
           <button class="mini-btn" id="btnClear" type="button">清屏</button>
         </div>
       </div>
@@ -421,7 +490,7 @@
         <span class="cmd-prompt" id="cmdPrompt">$</span>
         <input id="cmdInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 执行" />
         <button class="cmd-btn" id="btnHistory" type="button" title="查看历史命令">历史</button>
-        <button class="cmd-btn" id="btnSerialQuick" type="button" hidden title="单击执行第一条预设命令；长按进入预设命令设置">快捷</button>
+        <button class="cmd-btn" id="btnSerialQuick" type="button" hidden>快捷</button>
         <button class="cmd-btn" id="btnQuick" type="button" title="展开快捷命令">快捷</button>
       </div>
       <div class="serial-pane" id="serialPaneHost" hidden>
@@ -434,6 +503,7 @@
           <span class="serial-pane-spacer"></span>
           <button class="mini-btn" id="btnSerialPaneSsh" type="button" title="回到当前 SSH 终端">SSH 终端</button>
           <button class="mini-btn" id="btnSerialPaneCfg" type="button">串口设置</button>
+          <button class="mini-btn" id="btnSerialPanePause" type="button" hidden>暂停</button>
           <button class="mini-btn primary" id="btnSerialPaneConn" type="button">连接</button>
         </div>
         <div class="serial-pane-term" id="serialPaneTerm"></div>
@@ -481,6 +551,15 @@
           <div class="head-actions" id="dirActions">
             <span class="file-sel-count" id="fileSelCount" hidden></span>
             <input class="file-search" id="fileSearch" type="search" placeholder="筛选名称…" autocomplete="off" spellcheck="false" />
+            <label class="file-limit-wrap" title="SFTP 传输限速（同时对上传与下载生效）"><span class="file-limit-label">限速</span><select class="file-limit" id="xferLimit" aria-label="SFTP 传输限速">
+              <option value="0">不限速</option>
+              <option value="262144">256K/s</option>
+              <option value="524288">512K/s</option>
+              <option value="1048576">1M/s</option>
+              <option value="2097152">2M/s</option>
+              <option value="5242880">5M/s</option>
+              <option value="10485760">10M/s</option>
+            </select></label>
             <button class="mini-btn" id="btnUpload" title="上传文件（也可直接拖拽到列表）">↑ 上传</button>
             <button class="mini-btn" id="btnRefreshDir" title="刷新当前目录">↻ 刷新</button>
             <button class="mini-btn follow-toggle" id="btnFollowTree" type="button" title="当前目录跟随左侧目录" aria-pressed="true">⇄ 跟随</button>
@@ -656,18 +735,30 @@
           <button class="mini-btn" id="btnRefreshProc" title="立即刷新进程与指标">刷新</button>
         </div>
       </div>
-      <div class="table-scroll proc-scroll">
-        <table class="proc-table">
-          <thead><tr>
-            <th class="c-seq">#</th>
-            <th class="c-pid">PID</th>
-            <th class="c-cpu proc-sort" data-sort="cpu" title="点击切换 CPU 占用升序 / 倒序">CPU<span class="sort-ind on" id="procSortCpu">▼</span></th>
-            <th class="c-mem proc-sort" data-sort="mem" title="点击切换内存占用升序 / 倒序">MEM<span class="sort-ind" id="procSortMem">▼</span></th>
-            <th class="c-cmd">命令</th>
-          </tr></thead>
-          <tbody id="procBody"></tbody>
-        </table>
-        <div class="table-empty" id="procEmpty">—</div>
+      <div class="proc-scroll-wrap">
+        <div class="side-proc-head">
+          <table class="proc-table ssh-proc-head-table">
+            <colgroup><col class="c-seq"><col class="c-pid"><col class="c-cpu"><col class="c-mem"><col class="c-cmd"></colgroup>
+            <thead><tr>
+              <th class="c-seq">#</th>
+              <th class="c-pid">PID</th>
+              <th class="c-cpu proc-sort" data-sort="cpu" title="点击切换 CPU 占用升序 / 倒序">CPU<span class="sort-ind on" id="procSortCpu">▼</span></th>
+              <th class="c-mem proc-sort" data-sort="mem" title="点击切换内存占用升序 / 倒序">MEM<span class="sort-ind" id="procSortMem">▼</span></th>
+              <th class="c-cmd">命令</th>
+            </tr></thead>
+          </table>
+        </div>
+        <div class="side-proc-scroll-area">
+          <div class="table-scroll proc-scroll">
+            <table class="proc-table ssh-proc-body-table">
+              <colgroup><col class="c-seq"><col class="c-pid"><col class="c-cpu"><col class="c-mem"><col class="c-cmd"></colgroup>
+              <tbody id="procBody"></tbody>
+            </table>
+            <div class="table-empty" id="procEmpty">—</div>
+          </div>
+          <button class="term-scroll-cap side-proc-cap up" id="sshProcCapTop" type="button" title="回到顶部（HOME）" aria-label="回到顶部" hidden></button>
+          <button class="term-scroll-cap side-proc-cap down" id="sshProcCapEnd" type="button" title="跳到末尾（END）" aria-label="跳到末尾" hidden></button>
+        </div>
       </div>
     </div>
 
@@ -689,7 +780,8 @@
           <div class="kv"><span>SDK</span><b id="adbHostSdk">—</b></div>
           <div class="kv"><span>分辨率·DPI</span><b id="adbHostRes">—</b></div>
           <div class="kv"><span>GPU</span><b id="adbHostGpu">—</b></div>
-          <div class="kv span2"><span>序列号</span><b id="adbHostSerial">—</b></div>
+          <div class="kv"><span>序列号</span><b id="adbHostSerial">—</b></div>
+          <div class="kv"><span>运行时间</span><b id="adbHostUptime">—</b></div>
         </div>
       </div>
 
@@ -1215,11 +1307,231 @@
         </div>
         <div class="adb-add-find-list" id="adbFindList"><div class="adb-add-find-empty">点击「扫描」自动发现同一局域网内开启 ADB 的设备。</div></div>
       </div>
+      <div class="adb-add-pair">
+        <div class="adb-add-find-head">
+          <span class="modal-label" style="margin:0">无线调试配对（Android 11+）</span>
+          <button class="mini-btn" id="adbMdnsBtn" type="button">发现服务</button>
+        </div>
+        <div class="adb-pair-row">
+          <input class="modal-input" id="adbPairAddr" spellcheck="false" autocomplete="off" placeholder="配对地址 IP:端口" />
+          <input class="modal-input adb-pair-code" id="adbPairCode" spellcheck="false" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="6 位配对码" />
+          <button class="mini-btn primary" id="adbPairBtn" type="button">配对</button>
+        </div>
+        <div class="adb-add-find-list adb-mdns-list" id="adbMdnsList"><div class="adb-add-find-empty">开启设备「无线调试」后点击「发现服务」，或手动输入配对页面显示的地址与配对码。</div></div>
+      </div>
     </div>
     <div class="modal-foot adb-add-foot">
       <button class="mini-btn" id="adbCancel" type="button">取消</button>
       <button class="mini-btn primary" id="adbSave" type="button">保存并连接</button>
     </div>
+  </div>
+</div>
+<div class="modal" id="sshFwdModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>SSH 端口转发</b><span class="modal-x" id="sshFwdX">✕</span></div>
+    <div class="modal-body ssh-fwd-body">
+      <div class="ssh-fwd-hint" id="sshFwdHint">将本机 127.0.0.1:本地端口 的流量通过当前 SSH 连接转发到目标主机端口（等效 ssh -L）。</div>
+      <div class="ssh-fwd-form">
+        <div class="ssh-fwd-field" id="sshFwdModeField">
+          <label class="modal-label" for="sshFwdMode">转发方式</label>
+          <select class="modal-input" id="sshFwdMode">
+            <option value="local">本地转发（-L）</option>
+            <option value="remote">远程转发（-R）</option>
+            <option value="dynamic">动态 SOCKS5（-D）</option>
+          </select>
+        </div>
+      </div>
+      <div class="ssh-fwd-form" id="sshFwdLocalForm">
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdLocal">本地端口</label>
+          <input class="modal-input" id="sshFwdLocal" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="例如 8080" />
+        </div>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdHost">目标主机</label>
+          <input class="modal-input" id="sshFwdHost" spellcheck="false" autocomplete="off" placeholder="默认 127.0.0.1" />
+        </div>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdPort">目标端口</label>
+          <input class="modal-input" id="sshFwdPort" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="例如 80" />
+        </div>
+      </div>
+      <div class="ssh-fwd-form" id="sshFwdRemoteForm" hidden>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdRemoteBind">远程监听地址</label>
+          <input class="modal-input" id="sshFwdRemoteBind" spellcheck="false" autocomplete="off" placeholder="默认 127.0.0.1" />
+        </div>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdRemotePort">远程监听端口</label>
+          <input class="modal-input" id="sshFwdRemotePort" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="例如 9000" />
+        </div>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdRemoteTargetHost">本机目标主机</label>
+          <input class="modal-input" id="sshFwdRemoteTargetHost" spellcheck="false" autocomplete="off" placeholder="默认 127.0.0.1" />
+        </div>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdRemoteTargetPort">本机目标端口</label>
+          <input class="modal-input" id="sshFwdRemoteTargetPort" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="例如 22" />
+        </div>
+      </div>
+      <div class="ssh-fwd-form" id="sshFwdDynamicForm" hidden>
+        <div class="ssh-fwd-field">
+          <label class="modal-label" for="sshFwdDynamicPort">本地 SOCKS5 端口</label>
+          <input class="modal-input" id="sshFwdDynamicPort" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="例如 1080" />
+        </div>
+      </div>
+      <div class="ssh-fwd-list" id="sshFwdList"><div class="ssh-fwd-empty">暂无转发规则</div></div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn" id="sshFwdStart" type="button">开始转发</button></div>
+  </div>
+</div>
+<div class="modal" id="adbBatchModal" hidden>
+  <div class="modal-card adb-batch-card">
+    <div class="modal-head"><b>ADB 批量任务</b><span class="modal-x" id="adbBatchX">✕</span></div>
+    <div class="modal-body">
+      <div class="adb-batch-head"><span class="modal-label">在线设备</span><span class="adb-batch-count" id="adbBatchCount">0 台</span><span class="adb-spacer"></span><button class="mini-btn" id="adbBatchAll" type="button">全选</button><button class="mini-btn" id="adbBatchNone" type="button">清空</button></div>
+      <div class="adb-batch-devs" id="adbBatchDevs"></div>
+      <label class="modal-label" for="adbBatchType">任务类型</label>
+      <select class="modal-input" id="adbBatchType"><option value="shell">执行 Shell 命令</option><option value="install">安装 APK</option><option value="uninstall">卸载应用</option><option value="push">推送文件</option><option value="screenshot">截图到电脑</option><option value="record">录屏到电脑</option></select>
+      <div class="adb-batch-field" id="adbBatchShellRow">
+        <label class="modal-label" for="adbBatchCmd">Shell 命令</label>
+        <input class="modal-input" id="adbBatchCmd" spellcheck="false" autocomplete="off" placeholder="例如 getprop ro.product.model" />
+      </div>
+      <div class="adb-batch-field" id="adbBatchInstallRow" hidden>
+        <label class="modal-label" for="adbBatchApk">APK 文件</label>
+        <div class="tool-inline"><input class="modal-input" id="adbBatchApk" spellcheck="false" autocomplete="off" placeholder="APK 文件路径" /><button class="mini-btn" id="adbBatchApkPick" type="button">选择</button></div>
+      </div>
+      <div class="adb-batch-field" id="adbBatchUninstallRow" hidden>
+        <label class="modal-label" for="adbBatchPkg">应用包名</label>
+        <input class="modal-input" id="adbBatchPkg" spellcheck="false" autocomplete="off" placeholder="例如 com.example.app" />
+      </div>
+      <div class="adb-batch-field" id="adbBatchPushRow" hidden>
+        <label class="modal-label" for="adbBatchLocal">本地文件</label>
+        <div class="tool-inline"><input class="modal-input" id="adbBatchLocal" spellcheck="false" autocomplete="off" placeholder="本地文件路径" /><button class="mini-btn" id="adbBatchLocalPick" type="button">选择</button></div>
+      </div>
+      <div class="adb-batch-field" id="adbBatchPushRow2" hidden>
+        <label class="modal-label" for="adbBatchRemote">设备路径</label>
+        <input class="modal-input" id="adbBatchRemote" spellcheck="false" autocomplete="off" placeholder="例如 /sdcard/Download/" />
+      </div>
+      <div class="adb-batch-field" id="adbBatchShotRow" hidden>
+        <label class="modal-label" for="adbBatchDir">保存目录</label>
+        <div class="tool-inline"><input class="modal-input" id="adbBatchDir" spellcheck="false" autocomplete="off" placeholder="留空保存到 文档\ONLYLINK\adb-screenshots" /><button class="mini-btn" id="adbBatchDirPick" type="button">选择</button></div>
+      </div>
+      <div class="adb-batch-field" id="adbBatchRecSecRow" hidden>
+        <label class="modal-label" for="adbBatchRecSec">录制时长（秒）</label>
+        <input class="modal-input" id="adbBatchRecSec" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="默认 5 秒，最长 180 秒" />
+      </div>
+      <div class="adb-batch-field" id="adbBatchRecDirRow" hidden>
+        <label class="modal-label" for="adbBatchRecDir">保存目录</label>
+        <div class="tool-inline"><input class="modal-input" id="adbBatchRecDir" spellcheck="false" autocomplete="off" placeholder="留空保存到 视频\ONLYLINK" /><button class="mini-btn" id="adbBatchRecDirPick" type="button">选择</button></div>
+      </div>
+      <div class="adb-batch-results" id="adbBatchResults" hidden></div>
+    </div>
+    <div class="modal-foot"><span class="adb-batch-sum" id="adbBatchSum"></span><span class="foot-flex"></span><button class="mini-btn" id="adbBatchClose" type="button">关闭</button><button class="mini-btn primary" id="adbBatchRun" type="button">开始执行</button></div>
+  </div>
+</div>
+<div class="modal" id="sshJumpModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>SSH 跳板机</b><span class="modal-x" id="jumpX">✕</span></div>
+    <div class="modal-body">
+      <div class="ssh-fwd-hint">先登录跳板机，再通过跳板机转发连接到目标主机（等效 ssh -J）。修改后重新连接生效。</div>
+      <div class="form-field">
+        <label class="modal-label" for="jumpHost">跳板主机</label>
+        <div class="sess-host-row">
+          <input class="modal-input" id="jumpHost" spellcheck="false" autocomplete="off" placeholder="跳板机 IP 或 域名" />
+          <span class="sess-port-sep">:</span>
+          <input class="modal-input sess-port" id="jumpPort" value="22" inputmode="numeric" autocomplete="off" title="跳板机端口" aria-label="跳板机端口" />
+        </div>
+      </div>
+      <div class="form-field">
+        <label class="modal-label" for="jumpUser">用户</label>
+        <input class="modal-input" id="jumpUser" spellcheck="false" autocomplete="off" placeholder="root" />
+      </div>
+      <div class="form-field">
+        <label class="modal-label" for="jumpPass">密码</label>
+        <input class="modal-input" id="jumpPass" type="password" spellcheck="false" autocomplete="off" placeholder="留空则使用私钥" />
+      </div>
+      <div class="form-field">
+        <label class="modal-label" for="jumpKey">私钥</label>
+        <div class="tool-inline"><input class="modal-input" id="jumpKey" spellcheck="false" autocomplete="off" placeholder="跳板机私钥路径（可选）" /><button class="mini-btn" id="jumpKeyPick" type="button">选择</button></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn danger" id="jumpClear" type="button">清除</button><span class="foot-flex"></span><button class="mini-btn" id="jumpClose" type="button">取消</button><button class="mini-btn primary" id="jumpSave" type="button">保存并应用</button></div>
+  </div>
+</div>
+<div class="modal" id="serialMonitorModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>多串口监控</b><span class="modal-x" id="serialMonitorX">✕</span></div>
+    <div class="modal-body">
+      <div class="ssh-fwd-hint" id="serialMonHint">正在扫描本机串口…</div>
+      <div class="serial-mon-list" id="serialMonList"></div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn" id="serialMonRefresh" type="button">刷新</button><span class="foot-flex"></span><button class="mini-btn" id="serialMonClose" type="button">关闭</button></div>
+  </div>
+</div>
+<div class="modal" id="syncInputModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>多会话同步输入</b><span class="modal-x" id="syncInputX">✕</span></div>
+    <div class="modal-body">
+      <div class="sync-list" id="syncInputList"></div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn" id="syncInputClear" type="button">清空目标</button><span class="foot-flex"></span><button class="mini-btn" id="syncInputClose" type="button">关闭</button><button class="mini-btn primary" id="syncInputApply" type="button">保存</button></div>
+  </div>
+</div>
+<div class="modal" id="triggerModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>终端输出触发器</b><span class="modal-x" id="triggerX">✕</span></div>
+    <div class="modal-body">
+      <div class="ssh-fwd-hint">会话输出中出现匹配内容时自动发送指定文本；每条规则有 1 秒防重复触发间隔。</div>
+      <div class="tool-form-two">
+        <div><label class="modal-label" for="triggerName">名称</label><input class="modal-input" id="triggerName" spellcheck="false" autocomplete="off" placeholder="例如 登录提示" /></div>
+        <div><label class="modal-label" for="triggerKind">适用会话</label><select class="modal-input" id="triggerKind"><option value="any">全部会话</option><option value="ssh">SSH</option><option value="serial">串口</option><option value="adb">ADB</option></select></div>
+      </div>
+      <div class="form-field">
+        <label class="modal-label" for="triggerMatch">匹配文本</label>
+        <div class="tool-inline"><input class="modal-input" id="triggerMatch" spellcheck="false" autocomplete="off" placeholder="要监听的输出内容" /><label class="check-row"><input type="checkbox" id="triggerRegex" /><span>正则</span></label></div>
+      </div>
+      <div class="form-field">
+        <label class="modal-label" for="triggerSend">自动发送</label>
+        <div class="tool-inline"><input class="modal-input" id="triggerSend" spellcheck="false" autocomplete="off" placeholder="匹配后发送的内容" /><label class="check-row"><input type="checkbox" id="triggerEnter" checked /><span>回车</span></label><button class="mini-btn" id="triggerAdd" type="button">添加</button></div>
+      </div>
+      <div class="ssh-fwd-list" id="triggerList"></div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn" id="triggerClose" type="button">关闭</button></div>
+  </div>
+</div>
+<div class="modal" id="workflowModal" hidden>
+  <div class="modal-card ssh-fwd-card">
+    <div class="modal-head"><b>图形化批量工作流</b><span class="modal-x" id="workflowX">✕</span></div>
+    <div class="modal-body">
+      <div class="wf-zone-tabs" id="wfTabs" role="tablist" aria-label="工作流分区">
+        <button class="wf-zone-tab active" type="button" role="tab" data-wf-zone="ssh">SSH <small id="wfTabSshCount">0</small></button>
+        <button class="wf-zone-tab" type="button" role="tab" data-wf-zone="serial">串口 COM <small id="wfTabSerialCount">0</small></button>
+        <button class="wf-zone-tab" type="button" role="tab" data-wf-zone="adb">ADB <small id="wfTabAdbCount">0</small></button>
+      </div>
+      <div class="ssh-fwd-hint" id="wfZoneHint">SSH 分区：只向选中的 SSH 终端会话发送命令，与串口、ADB 工作流互不混用。</div>
+      <label class="modal-label">目标会话</label>
+      <div class="wf-targets" id="wfTargets"></div>
+      <div class="wf-steps-head"><label class="modal-label">执行步骤</label><span class="foot-flex"></span><button class="mini-btn" id="wfAddStep" type="button">＋ 添加步骤</button></div>
+      <div class="wf-presets" id="wfPresets" hidden>
+        <button class="mini-btn" type="button" data-wf-preset="install">装 APK</button>
+        <button class="mini-btn" type="button" data-wf-preset="resolution">改分辨率</button>
+        <button class="mini-btn" type="button" data-wf-preset="screenshot">截图</button>
+        <button class="mini-btn" type="button" data-wf-preset="log">导出日志</button>
+      </div>
+      <div class="ssh-fwd-list" id="wfSteps"></div>
+      <div class="wf-log" id="wfLog" hidden></div>
+    </div>
+    <div class="modal-foot"><button class="mini-btn" id="wfStop" type="button" disabled>停止</button><span class="foot-flex"></span><button class="mini-btn" id="workflowClose" type="button">关闭</button><button class="mini-btn primary" id="wfRun" type="button">开始执行</button></div>
+  </div>
+</div>
+<div class="modal" id="wfEditModal" hidden>
+  <div class="modal-card wf-edit-card">
+    <div class="modal-head"><b id="wfEditTitle">编辑命令脚本</b><span class="modal-x" id="wfEditX">✕</span></div>
+    <div class="modal-body wf-edit-body">
+      <div class="modal-hint" id="wfEditHint">支持多行脚本；执行时逐行发送，空行自动忽略。</div>
+      <textarea class="modal-input wf-edit-text" id="wfEditText" rows="9" spellcheck="false" autocomplete="off" placeholder="在这里输入命令脚本…"></textarea>
+    </div>
+    <div class="modal-foot"><span class="foot-flex"></span><button class="mini-btn" id="wfEditCancel" type="button">取消</button><button class="mini-btn primary" id="wfEditOk" type="button">应用</button></div>
   </div>
 </div>
 <div class="modal" id="manageModal" hidden>
@@ -1443,6 +1755,44 @@
           </div>
         </div>
         <div class="settings-section">
+          <div class="settings-title">接口一览</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-list">
+                <div class="api-item"><code>GET /api/state</code><span>完整状态：会话、终端片段、串口、ADB 设备、卡片（按已授权类型过滤）</span></div>
+                <div class="api-item"><code>GET /api/sessions</code><span>会话列表</span></div>
+                <div class="api-item"><code>GET /api/serial</code><span>串口状态与端口</span></div>
+                <div class="api-item"><code>GET /api/adb</code><span>ADB 已保存设备与在线设备</span></div>
+                <div class="api-item"><code>GET /api/adb/actions</code><span>ADB 完整操作列表、参数说明与所需权限</span></div>
+                <div class="api-item"><code>POST /api/adb/exec</code><span>完整 ADB 操作：Shell 命令 / 应用禁用启用与卸载安装 / APK 签名与生成密钥 / 应用数据备份恢复 / 文件管理 / 进程管理 / 输入 / 截图 / 重启 / 分区备份与还原 / 投屏 / 录屏</span></div>
+                <div class="api-item"><code>GET /api/terminal?no=1</code><span>指定 SSH / 串口 / ADB Shell 会话的终端文本</span></div>
+                <div class="api-item"><code>GET /api/action</code><span>待执行动作与最近回执</span></div>
+                <div class="api-item"><code>POST /api/action</code><span>发送命令 / 串口发指令 / ADB 连接与断开 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码</span></div>
+              </div>
+              <div class="modal-hint">认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。POST /api/adb/exec 为同步完整 ADB 操作，需 ADB「查看信息」，并按操作需要对应的 ADB 操作权限（Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏）；连接与断开需要「连接设备 / 断开连接」。分区还原、应用数据备份与恢复归「分区备份 / 还原」权限；APK 签名与生成密钥归「应用管理」权限（本机操作，无需设备在线）。响应不含已保存凭据。</div>
+            </div>
+            <div class="settings-row">
+              <div class="api-copyall">
+                <span class="modal-hint">包含地址、令牌、权限和接口说明，可直接粘贴给 AI</span>
+                <button class="mini-btn" id="apiCopyAll" type="button">一键复制</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-title">MCP</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="api-kv"><span>MCP 地址</span><code id="apiMcp">—</code></div>
+              <div class="api-btns">
+                <button class="mini-btn" id="apiCopyMcpUrl" type="button">复制地址</button>
+                <button class="mini-btn" id="apiCopyMcpConfig" type="button">复制 MCP 配置</button>
+              </div>
+              <div class="modal-hint">MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口 / ADB 控制、完整 ADB 操作（Shell / 应用 / APK 签名与密钥 / 应用数据备份恢复 / 文件 / 截图 / 重启 / 分区还原 / 投屏 / 录屏等）、会话管理与密码重置。</div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
           <div class="settings-title">权限范围</div>
           <div class="settings-card">
             <div class="settings-row">
@@ -1498,50 +1848,12 @@
                     <label class="check-row"><input type="checkbox" id="apiPermAdbInput" /> <span>按键输入</span></label>
                     <label class="check-row"><input type="checkbox" id="apiPermAdbScreenshot" /> <span>截图</span></label>
                     <label class="check-row"><input type="checkbox" id="apiPermAdbReboot" /> <span>重启关机</span></label>
-                    <label class="check-row"><input type="checkbox" id="apiPermAdbBackup" /> <span>分区备份</span></label>
+                    <label class="check-row"><input type="checkbox" id="apiPermAdbBackup" /> <span>分区备份 / 还原</span></label>
                     <label class="check-row"><input type="checkbox" id="apiPermAdbScreen" /> <span>投屏控制</span></label>
                     <label class="check-row"><input type="checkbox" id="apiPermAdbRecord" /> <span>录屏</span></label>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-        <div class="settings-section">
-          <div class="settings-title">接口一览</div>
-          <div class="settings-card">
-            <div class="settings-row">
-              <div class="api-list">
-                <div class="api-item"><code>GET /api/state</code><span>完整状态：会话、终端片段、串口、ADB 设备、卡片（按已授权类型过滤）</span></div>
-                <div class="api-item"><code>GET /api/sessions</code><span>会话列表</span></div>
-                <div class="api-item"><code>GET /api/serial</code><span>串口状态与端口</span></div>
-                <div class="api-item"><code>GET /api/adb</code><span>ADB 已保存设备与在线设备</span></div>
-                <div class="api-item"><code>GET /api/adb/actions</code><span>ADB 完整操作列表、参数说明与所需权限</span></div>
-                <div class="api-item"><code>POST /api/adb/exec</code><span>完整 ADB 操作：Shell 命令 / 应用禁用启用与卸载安装 / 文件管理 / 进程管理 / 输入 / 截图 / 重启 / 分区备份 / 投屏 / 录屏</span></div>
-                <div class="api-item"><code>GET /api/terminal?no=1</code><span>指定 SSH / 串口 / ADB Shell 会话的终端文本</span></div>
-                <div class="api-item"><code>GET /api/action</code><span>待执行动作与最近回执</span></div>
-                <div class="api-item"><code>POST /api/action</code><span>发送命令 / 串口发指令 / ADB 连接与断开 / 清空串口日志 / 断开 / 重新连接 / 新建会话 / 打开会话 / 删除会话 / 重置密码</span></div>
-              </div>
-              <div class="modal-hint">认证：X-Api-Token 请求头或 ?token=；动作异步执行，回执保留在 recent。POST /api/adb/exec 为同步完整 ADB 操作，需 ADB「查看信息」，并按操作需要对应的 ADB 操作权限（Shell 命令 / 应用管理 / 文件管理 / 进程管理 / 按键输入 / 截图 / 重启关机 / 分区备份 / 投屏控制 / 录屏）；连接与断开需要「连接设备 / 断开连接」。响应不含已保存凭据。</div>
-            </div>
-            <div class="settings-row">
-              <div class="api-copyall">
-                <span class="modal-hint">包含地址、令牌、权限和接口说明，可直接粘贴给 AI</span>
-                <button class="mini-btn" id="apiCopyAll" type="button">一键复制</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="settings-section">
-          <div class="settings-title">MCP</div>
-          <div class="settings-card">
-            <div class="settings-row">
-              <div class="api-kv"><span>MCP 地址</span><code id="apiMcp">—</code></div>
-              <div class="api-btns">
-                <button class="mini-btn" id="apiCopyMcpUrl" type="button">复制地址</button>
-                <button class="mini-btn" id="apiCopyMcpConfig" type="button">复制 MCP 配置</button>
-              </div>
-              <div class="modal-hint">MCP 与 REST 共用令牌；工具覆盖状态、终端、SSH / 串口 / ADB 控制、完整 ADB 操作（Shell / 应用 / 文件 / 截图 / 重启 / 投屏 / 录屏等）、会话管理与密码重置。</div>
             </div>
           </div>
         </div>
@@ -1552,10 +1864,13 @@
           <div class="settings-card">
             <div class="settings-row shortcut-wrap">
               <div class="shortcut-list" id="shortcutList"></div>
-              <div class="shortcut-note">点击右侧输入框后按下新的组合键即可修改；<b>Esc</b> 取消，<b>Backspace</b> 恢复该项默认。快捷键需包含 Ctrl / Alt / Shift 或为 F1–F12。</div>
+            </div>
+            <div class="shortcut-tip">
+              <span class="shortcut-tip-ico" aria-hidden="true">⌨</span>
+              <div class="shortcut-tip-body">点击右侧输入框后按下新的组合键即可修改；<kbd>Esc</kbd> 取消，<kbd>Backspace</kbd> 恢复该项默认。快捷键需包含 <kbd>Ctrl</kbd> / <kbd>Alt</kbd> / <kbd>Shift</kbd> 或为 <kbd>F1</kbd>–<kbd>F12</kbd>。</div>
             </div>
             <div class="settings-row shortcut-foot-row">
-              <span class="shortcut-note">修改后立即生效并保存在本机。</span>
+              <span class="shortcut-foot-hint">修改后立即生效并保存在本机</span>
               <button class="mini-btn" id="shortcutReset" type="button">恢复默认</button>
             </div>
           </div>
@@ -1736,7 +2051,7 @@
             <img class="about-avatar" id="aboutAvatar" alt="ONLYLINK" draggable="false" hidden />
           </div>
           <div class="about-meta">
-            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V10.0</b></div>
+            <div class="about-meta-row"><span>当前版本</span><b id="aboutVersion">V11.0</b></div>
             <div class="about-meta-row"><span>功能实现</span><b>豆包 AI</b></div>
             <div class="about-meta-row"><span>测试人员</span><b>ONLY</b></div>
             <div class="about-meta-row"><span>项目地址</span><a class="about-link" id="aboutRepo" href="https://github.com/Onlyoooooo/onlylink" title="https://github.com/Onlyoooooo/onlylink">https://github.com/Onlyoooooo/onlylink</a></div>
@@ -1854,7 +2169,7 @@
   <div class="modal-card update-card">
     <div class="modal-head"><b id="updateTitle">发现新版本</b><span class="modal-x" id="updateX">✕</span></div>
     <div class="modal-body">
-      <div class="update-flow"><span id="updateFrom">V10.0</span><i>→</i><span class="update-new" id="updateTo">V10.0</span></div>
+      <div class="update-flow"><span id="updateFrom">V11.0</span><i>→</i><span class="update-new" id="updateTo">V11.0</span></div>
       <div class="update-prog" id="updateProg" hidden>
         <div class="update-bar"><i id="updateBar"></i></div>
         <div class="update-stat"><span id="updatePct">0%</span><span id="updateSpeed"></span></div>
@@ -2027,6 +2342,7 @@
 <script src="/vendor/cm/markdown.min.js"></script>
 <script src="/seal.min.js"></script>
 <script src="/adb-i18n.js"></script>
+<script src="/controls.js"></script>
 <script src="/app.js"></script>
 <script src="/adb-workspace.js"></script>
 <script src="/adb-main.js"></script>

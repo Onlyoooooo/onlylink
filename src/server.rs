@@ -56,6 +56,7 @@ pub async fn serve(port: u16, window: Arc<WindowCtl>, ready: tokio::sync::onesho
         .route("/pickfile", get(pickfile))
         .route("/pickfiles", get(pickfiles))
         .route("/pickapkfolder", get(pickapkfolder))
+        .route("/listapks", get(listapks))
         .route("/openfolder", get(openfolder))
         .route("/openurl", get(openurl))
         .route("/update/check", post(update_check))
@@ -139,6 +140,11 @@ async fn ws_conn(socket: WebSocket, _st: AppState) {
                     proxyport: n(&v, "proxyport", 0) as u16,
                     proxyuser: s(&v, "proxyuser"),
                     proxypass: s(&v, "proxypass"),
+                    jumphost: s(&v, "jumphost"),
+                    jumpport: n(&v, "jumpport", 22) as u16,
+                    jumpuser: s(&v, "jumpuser"),
+                    jumppass: s(&v, "jumppass"),
+                    jumpkey: s(&v, "jumpkey"),
                 };
                 let tx = ssh_mod::spawn(cfg, out_tx.clone());
                 active = Active::Ssh(tx);
@@ -211,6 +217,36 @@ async fn ws_conn(socket: WebSocket, _st: AppState) {
                     let _ = tx.send(serial_mod::Cmd::LogClear);
                 }
             }
+            "serial_line" => {
+                if let Active::Serial(tx) = &active {
+                    let _ = tx.send(serial_mod::Cmd::Line {
+                        dtr: v.get("dtr").and_then(|x| x.as_bool()),
+                        rts: v.get("rts").and_then(|x| x.as_bool()),
+                        pulse_break: b(&v, "break", false),
+                    });
+                }
+            }
+            "serial_proto" => {
+                if let Active::Serial(tx) = &active {
+                    let mode = s(&v, "mode");
+                    let mut params = v.clone();
+                    if let Some(obj) = params.as_object_mut() {
+                        obj.remove("t");
+                    }
+                    if mode.trim().is_empty() {
+                        let _ = out_tx.send(json!({"t":"serial_proto","mode":"","state":"error","msg":"未指定串口协议"}).to_string());
+                    } else {
+                        let _ = tx.send(serial_mod::Cmd::Proto { mode, params });
+                    }
+                } else {
+                    let _ = out_tx.send(json!({"t":"serial_proto","mode":s(&v,"mode"),"state":"error","msg":"当前不是串口会话"}).to_string());
+                }
+            }
+            "serial_proto_cancel" => {
+                if let Active::Serial(tx) = &active {
+                    let _ = tx.send(serial_mod::Cmd::ProtoCancel);
+                }
+            }
             "input" => {
                 if let Active::Ssh(tx) = &active {
                     let b = s(&v, "b");
@@ -234,6 +270,30 @@ async fn ws_conn(socket: WebSocket, _st: AppState) {
                         n(&v, "cols", 120) as u32,
                         n(&v, "rows", 32) as u32,
                     ));
+                }
+            }
+            "fwd_start" => {
+                let id = s(&v, "id");
+                let mode = {
+                    let m = s(&v, "mode");
+                    if m.is_empty() { "local".to_string() } else { m }
+                };
+                let bind_host = s(&v, "bind_host");
+                let lport = n(&v, "listen_port", n(&v, "lport", 0)) as u16;
+                let mut target_host = s(&v, "target_host");
+                if target_host.is_empty() { target_host = s(&v, "rhost"); }
+                let rport = n(&v, "target_port", n(&v, "rport", 0)) as u16;
+                if id.trim().is_empty() || lport == 0 || (mode != "dynamic" && rport == 0) {
+                    let _ = out_tx.send(json!({"t":"fwd","id":id,"state":"error","msg":"端口或参数无效"}).to_string());
+                } else if let Active::Ssh(tx) = &active {
+                    let _ = tx.send(ssh_mod::Cmd::ForwardStart { id, mode, bind_host, listen_port: lport, target_host, target_port: rport });
+                } else {
+                    let _ = out_tx.send(json!({"t":"fwd","id":id,"state":"error","msg":"当前不是 SSH 会话"}).to_string());
+                }
+            }
+            "fwd_stop" => {
+                if let Active::Ssh(tx) = &active {
+                    let _ = tx.send(ssh_mod::Cmd::ForwardStop { id: s(&v, "id") });
                 }
             }
             "ls" | "tree" => {
@@ -303,17 +363,38 @@ async fn ws_conn(socket: WebSocket, _st: AppState) {
             }
             "savefile" => {
                 if let Active::Ssh(tx) = &active {
-                    let _ = tx.send(ssh_mod::Cmd::SaveFile(s(&v, "path"), s(&v, "dest")));
+                    let rate = v.get("rate").and_then(|x| x.as_u64()).unwrap_or(0);
+                    ssh_mod::set_xfer_rate(rate);
+                    let _ = tx.send(ssh_mod::Cmd::SaveFile {
+                        id: s(&v, "id"),
+                        path: s(&v, "path"),
+                        dest: s(&v, "dest"),
+                    });
                 }
             }
             "savedir" => {
                 if let Active::Ssh(tx) = &active {
-                    let _ = tx.send(ssh_mod::Cmd::SaveDir(s(&v, "path"), s(&v, "dest")));
+                    let rate = v.get("rate").and_then(|x| x.as_u64()).unwrap_or(0);
+                    ssh_mod::set_xfer_rate(rate);
+                    let _ = tx.send(ssh_mod::Cmd::SaveDir {
+                        id: s(&v, "id"),
+                        path: s(&v, "path"),
+                        dest: s(&v, "dest"),
+                    });
                 }
+            }
+            "setxferrate" => {
+                let rate = v.get("rate").and_then(|x| x.as_u64()).unwrap_or(0);
+                ssh_mod::set_xfer_rate(rate);
             }
             "exists" => {
                 if let Active::Ssh(tx) = &active {
                     let _ = tx.send(ssh_mod::Cmd::Exists(s(&v, "path")));
+                }
+            }
+            "stat" => {
+                if let Active::Ssh(tx) = &active {
+                    let _ = tx.send(ssh_mod::Cmd::Stat(s(&v, "path")));
                 }
             }
             "promote" => {
@@ -331,7 +412,11 @@ async fn ws_conn(socket: WebSocket, _st: AppState) {
                     let _ = tx.send(ssh_mod::Cmd::Kill(n(&v, "pid", 0) as i32));
                 }
             }
-            "cancelxfer" => {}
+            "cancelxfer" => {
+                if let Active::Ssh(tx) = &active {
+                    let _ = tx.send(ssh_mod::Cmd::CancelXfer { id: s(&v, "id") });
+                }
+            }
             _ => {}
         }
     }
@@ -463,14 +548,35 @@ async fn pickfile(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     if !init.is_empty() && std::path::Path::new(&init).is_dir() {
         d = d.set_directory(init);
     }
+    let exts: Vec<&str> = q
+        .get("ext")
+        .map(|s| s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    if !exts.is_empty() {
+        let label = exts.iter().map(|e| e.to_uppercase()).collect::<Vec<_>>().join(" / ");
+        d = d.add_filter(&label, &exts);
+    }
     match d.pick_file() {
         Some(p) => Json(json!({"ok":1,"path":p.to_string_lossy()})),
         None => Json(json!({"ok":0,"path":""})),
     }
 }
 
-async fn pickfiles() -> Json<Value> {
-    let files = rfd::FileDialog::new().pick_files().unwrap_or_default();
+async fn pickfiles(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    let init = q.get("init").cloned().unwrap_or_default();
+    let mut d = rfd::FileDialog::new();
+    if !init.is_empty() && std::path::Path::new(&init).is_dir() {
+        d = d.set_directory(init);
+    }
+    let exts: Vec<&str> = q
+        .get("ext")
+        .map(|s| s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    if !exts.is_empty() {
+        let label = exts.iter().map(|e| e.to_uppercase()).collect::<Vec<_>>().join(" / ");
+        d = d.add_filter(&label, &exts);
+    }
+    let files = d.pick_files().unwrap_or_default();
     let paths: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
     Json(json!({"ok": if paths.is_empty() { 0 } else { 1 }, "paths": paths}))
 }
@@ -503,8 +609,13 @@ fn collect_apk_files(dir: &std::path::Path, depth: usize, out: &mut Vec<String>)
     }
 }
 
-async fn pickapkfolder() -> Json<Value> {
-    match rfd::FileDialog::new().pick_folder() {
+async fn pickapkfolder(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    let init = q.get("init").cloned().unwrap_or_default();
+    let mut d = rfd::FileDialog::new();
+    if !init.is_empty() && std::path::Path::new(&init).is_dir() {
+        d = d.set_directory(init);
+    }
+    match d.pick_folder() {
         Some(dir) => {
             let mut files = Vec::new();
             collect_apk_files(&dir, 0, &mut files);
@@ -516,6 +627,17 @@ async fn pickapkfolder() -> Json<Value> {
         }
         None => Json(json!({"ok": 0, "path": "", "files": []})),
     }
+}
+
+async fn listapks(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    let dir = q.get("dir").cloned().unwrap_or_default();
+    let p = std::path::Path::new(&dir);
+    if dir.is_empty() || !p.is_dir() {
+        return Json(json!({"ok": 0, "files": [], "error": "目录不存在或无法读取"}));
+    }
+    let mut files = Vec::new();
+    collect_apk_files(p, 0, &mut files);
+    Json(json!({"ok": 1, "files": files}))
 }
 
 async fn openfolder(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
@@ -629,6 +751,11 @@ async fn testconn(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
         proxyport: q.get("proxyport").and_then(|x| x.parse().ok()).unwrap_or(0),
         proxyuser: q.get("proxyuser").cloned().unwrap_or_default(),
         proxypass: q.get("proxypass").cloned().unwrap_or_default(),
+        jumphost: q.get("jumphost").cloned().unwrap_or_default(),
+        jumpport: q.get("jumpport").and_then(|x| x.parse().ok()).unwrap_or(22),
+        jumpuser: q.get("jumpuser").cloned().unwrap_or_default(),
+        jumppass: q.get("jumppass").cloned().unwrap_or_default(),
+        jumpkey: q.get("jumpkey").cloned().unwrap_or_default(),
     };
     let r = tokio::task::spawn_blocking(move || test_ssh(cfg))
         .await
@@ -640,7 +767,7 @@ async fn testconn(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
 }
 
 fn test_ssh(cfg: ConnectCfg) -> Result<String, String> {
-    let tcp = crate::ssh::connect_socket_for_test(&cfg)?;
+    let tcp = crate::ssh::connect_transport_for_test(&cfg)?;
     let mut sess = ssh2::Session::new().map_err(|e| e.to_string())?;
     sess.set_tcp_stream(tcp);
     crate::ssh::set_hostkey_pref(&sess);

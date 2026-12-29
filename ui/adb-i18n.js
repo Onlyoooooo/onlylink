@@ -29,6 +29,19 @@
     '未发现局域网 ADB 设备':'No LAN ADB devices found',
     '正在查找局域网 ADB 设备并尝试连接…':'Searching for LAN ADB devices and connecting…',
     '主窗口尚未就绪，暂时无法打开 ADB Shell':'Main window is not ready; cannot open ADB Shell yet',
+    '无线调试配对（Android 11+）':'Wireless debugging pairing (Android 11+)', '发现服务':'Discover services',
+    '发现中…':'Discovering…', '配对':'Pair', '配对中…':'Pairing…', '配对地址 IP:端口':'Pair address IP:port',
+    '6 位配对码':'6-digit pairing code', '填入配对地址':'Fill pair address', '填入连接地址':'Fill connect address',
+    '配对服务':'Pairing', '连接服务':'Connect', '服务':'Service', '发现服务失败':'Service discovery failed',
+    '未发现无线调试服务。请确认设备与电脑处于同一局域网，且已打开「无线调试」。':'No wireless debugging service found. Make sure the device is on the same LAN and Wireless debugging is enabled.',
+    '未发现无线调试连接服务':'No wireless debugging connect service found',
+    '开启设备「无线调试」后点击「发现服务」，或手动输入配对页面显示的地址与配对码。':'Enable Wireless debugging on the device, then click Discover services, or enter the pair address and code shown on screen.',
+    '日志':'Logs', '所有级别':'All levels', 'Debug 及以上':'Debug+', 'Info 及以上':'Info+', 'Warn 及以上':'Warn+',
+    'Error 及以上':'Error+', 'Fatal':'Fatal', '标签过滤（逗号分隔，可留空）':'Tag filter (comma-separated)',
+    '关键字过滤':'Keyword filter', '清空设备日志缓冲并清空当前显示':'Clear device log buffer and current view',
+    '正在读取日志…':'Loading logs…', '暂无日志':'No logs', '没有匹配的日志':'No matching logs',
+    '暂无日志可保存':'No logs to save', '已清空日志缓冲':'Log buffer cleared', '读取日志失败':'Failed to load logs',
+    '日志级别':'Log level', '显示':'Showing',
 
     'ONLYLINK · 遥控':'ONLYLINK · Remote',
     '正在读取设备…':'Reading device…', '设备总览':'Overview', '本地终端':'Local terminal', '文件管理':'Files', '应用管理':'Apps',
@@ -92,7 +105,7 @@
     '未读取到前台应用':'No foreground app detected', '设备可能处于锁屏或离线状态':'The device may be locked or offline',
     '未获取到当前应用':'No current app detected', '未知应用':'Unknown app', '暂无切换记录':'No app switches yet',
     '未获取到包名':'Package name unavailable', '正在读取目录…':'Loading folder…', '读取失败':'Failed to load',
-    '链接':'Link', '空目录':'Empty folder', '正在读取应用列表…':'Loading apps…', '没有匹配的应用':'No matching apps',
+    '链接':'Link', '空目录':'Empty folder', '（空目录）':'(empty folder)', '正在读取应用列表…':'Loading apps…', '没有匹配的应用':'No matching apps',
     '系统':'System', '已复制':'Copied', '复制失败':'Copy failed', '下载失败':'Download failed', '上传失败':'Upload failed',
     '删除失败':'Delete failed', '重命名失败':'Rename failed', '创建失败':'Create failed', '卸载失败':'Uninstall failed',
     '清除失败':'Clear failed', '导出失败':'Export failed', '操作失败':'Operation failed', '撤销失败':'Revoke failed',
@@ -118,6 +131,8 @@
     '卸载应用':'Uninstall app', '清除数据':'Clear data', '数据已清除':'Data cleared', '正在导出 APK…':'Exporting APK…',
     '冻结应用':'Freeze app', '已冻结':'Frozen', '已解冻':'Unfrozen', '操作完成':'Done', '撤销权限':'Revoke permission',
     '安装中…':'Installing…', '安装成功':'Installed', '安装结果':'Install result', '知道了':'Got it', '批量安装':'Batch install',
+    '取消安装':'Cancel install', '正在取消…':'Canceling…', '正在取消安装…':'Canceling install…', '已取消安装':'Install canceled',
+    '点击取消当前安装任务':'Click to cancel the current install task', '已取消':'Canceled',
     '开始安装':'Start install', '所选文件夹内未找到 APK 文件':'No APK files found in the selected folder',
     '选择 APK 文件（可多选）':'Choose APK files (multi-select)', '选择 APK 文件夹（自动安装全部）':'Choose APK folder (install all)',
 
@@ -164,7 +179,7 @@
     '存储占用':'Storage usage', '按键 返回':'Key: Back', '按键 主页':'Key: Home', '按键 菜单':'Key: Menu',
     '点亮屏幕':'Wake screen', '当前时区':'Time zone', '最近任务':'Recent tasks', '新':'New', '历史命令':'Command history',
 
-    '主机':'Host', '端口':'Port', '型号':'Model', '版本':'Android', '安卓版本':'Android', '分辨率·DPI':'Res · DPI', '内核版本':'Kernel', '连接方式':'ADB mode',
+    '主机':'Host', '端口':'Port', '型号':'Model', '版本':'Android', '安卓版本':'Android', '分辨率·DPI':'Res · DPI', '内核版本':'Kernel', '连接方式':'ADB mode', '运行时间':'Uptime',
     '设备地址':'Device address', '备注（可选）':'Note (optional)', '例如 客厅盒子':'e.g. Living room box',
     'IP 地址，例如 192.168.2.72':'IP address, e.g. 192.168.2.72', '端口（留空默认 5555）':'Port (default 5555 if blank)',
     '扫描局域网内的 ADB 设备':'Scan for LAN ADB devices', '扫描 5555 端口':'Scan port 5555', '查找局域网设备':'Find LAN devices',
@@ -210,7 +225,30 @@
     '设备管理':'Device admin', '屏保服务':'Dream service', 'VPN 服务':'VPN service', '输入法服务':'Input method service',
     '壁纸服务':'Wallpaper service', '后台任务服务':'Job service', '快捷设置磁贴':'Quick settings tile', '运营商服务':'Carrier service',
     '通话连接服务':'Telecom connection service', '状态栏控制':'Status bar control', '注入输入事件':'Inject input events',
-    '修改动画速度':'Modify animation scale'
+    '修改动画速度':'Modify animation scale',
+    '工具':'Tools','应用数据备份与恢复':'App data backup & restore','需 Root · /data/data':'Requires root · /data/data',
+    '选择应用':'Select app','备份数据':'Backup data','恢复数据':'Restore data',
+    '备份会保存为本地 tar 文件；恢复会覆盖该应用数据，请确认备份文件与包名匹配。':'Backups are saved as local tar files. Restoring overwrites the app data; make sure the backup file matches the package name.',
+    'eMMC / UFS 健康':'eMMC / UFS health','按 UFS 寿命估计寄存器估算':'Estimated from UFS life-estimation registers',
+    '正常':'Normal','寿命估计 A':'Life estimate A','寿命估计 B':'Life estimate B','厂商':'Vendor','未开启':'Off',
+    '端口转发':'Port forwarding','forward · 电脑 → 设备':'forward · PC → device','reverse · 设备 → 电脑':'reverse · device → PC',
+    '暂无端口规则':'No port rules','刷机与下载模式':'Flashing & download mode','扫描设备':'Scan devices',
+    '列出设备':'List devices','重启到 Bootloader':'Reboot to Bootloader','继续启动':'Continue boot','进入 EDL（oem edl）':'Enter EDL (oem edl)',
+    '读取变量':'Read variable','刷写分区':'Flash partition','解锁（flashing unlock）':'Unlock (flashing unlock)','OEM 命令':'OEM command',
+    '切换槽位':'Switch slot','选择镜像':'Choose image','执行':'Run','APK 深度分析':'APK deep analysis','本地 APK 解析':'Local APK inspection',
+    '选择 APK':'Choose APK','分析':'Analyze','APK 签名':'APK signing','apksigner · 本地签名':'apksigner · Local signing',
+    '开始签名':'Start signing','选择密钥库':'Choose keystore','生成密钥':'Generate key',
+    '需要本机已安装 Android SDK Build-Tools，或填写 apksigner.bat 路径。无密钥时可先点击「生成密钥」。':'Android SDK Build-Tools must be installed locally, or provide the path to apksigner.bat. If you do not have a key, click Generate key first.',
+    '应用包名，如 com.example.app':'Package name, e.g. com.example.app','双击复制':'Double-click to copy','转发方向':'Direction',
+    '本地端口，如 tcp:8080':'Local port, e.g. tcp:8080','设备端口，如 tcp:8080':'Device port, e.g. tcp:8080',
+    'Fastboot 操作':'Fastboot action','序列号（可选）':'Serial number (optional)','分区 / 变量 / 槽位 / OEM 参数':'Partition / variable / slot / OEM argument',
+    '镜像文件路径（flash 使用）':'Image file path (for flash)','fastboot.exe 路径（可选，留空自动查找 tools 与 PATH）':'fastboot.exe path (optional; leave blank to search tools and PATH)',
+    '本地 APK 文件路径':'Local APK file path','待签名 APK 文件路径':'APK file to sign','输出 APK 路径（留空自动生成 *_signed.apk）':'Output APK path (leave blank to generate *_signed.apk)',
+    '密钥库路径（.jks / .keystore）':'Keystore path (.jks / .keystore)','密钥别名，默认 onlylink':'Key alias (default: onlylink)',
+    '密钥库密码':'Keystore password','密钥密码（留空同密钥库密码）':'Key password (blank = keystore password)',
+    'apksigner.bat 路径（可选，留空自动查找 SDK / PATH）':'apksigner.bat path (optional; leave blank to search SDK / PATH)',
+    '搜索应用名称 / 包名':'Search app name / package',
+    '添加':'Add','拖动调整选中起点':'Drag to adjust selection start','拖动调整选中终点':'Drag to adjust selection end','单击连接':'Click to connect'
   };
   delete EN['正在读取设备封面…'];
   EN['正在读取设备封面…'] = 'Loading device cover…';
@@ -284,6 +322,8 @@
     [/^已撤销：(.+)$/, m => 'Revoked: ' + m[1]],
     [/^确定撤销「(.+)」？\n\n撤销后应用将失去该权限。$/, m => 'Revoke “' + m[1] + '”?\n\nThe app will lose this permission.'],
     [/^安装中 (\d+)\/(\d+)$/, m => 'Installing ' + m[1] + '/' + m[2]],
+    [/^取消安装 (\d+)\/(\d+)$/, m => 'Cancel install ' + m[1] + '/' + m[2]],
+    [/^安装已取消（已完成 (\d+) 个）$/, m => 'Install canceled (' + m[1] + ' completed)'],
     [/^正在安装 \( (\d+)\/(\d+) \) · (.+) …$/, m => 'Installing (' + m[1] + '/' + m[2] + ') · ' + m[3] + '…'],
     [/^正在安装(?: \((\d+)\/(\d+)\))? · (.+) …$/, m => 'Installing' + (m[1] ? ' (' + m[1] + '/' + m[2] + ')' : '') + ' · ' + m[3] + '…'],
     [/^全部安装成功（(\d+) 个）$/, m => 'All ' + m[1] + ' installed'],
@@ -300,6 +340,7 @@
     [/^原始 · (.+)$/, m => 'Original · ' + m[1]],
     [/^整盘 eMMC 备份（(.+)）$/, m => 'Full eMMC backup (' + m[1] + ')'],
     [/^备份 · (.+)$/, m => 'Backup · ' + m[1]],
+    [/^(forward|reverse) 规则 (\d+) 条$/, m => m[1] + ' rules: ' + m[2]],
     [/^备份任务已开始：(.+)$/, m => 'Backup task started: ' + m[1]],
     [/^设备：(.+)\n大小：(.+)\n\n请选择或输入自定义保存目录，备份过程会持续读取分区，请勿断开设备连接。$/, m => 'Device: ' + m[1] + '\nSize: ' + m[2] + '\n\nChoose or enter a custom save folder. Keep the device connected while the backup reads the partitions.'],
     [/^确定执行「(.+)」？\n设备会立即断开 ADB 连接并关机。$/, m => 'Run “' + m[1] + '”?\nThe device will disconnect ADB and power off.'],
@@ -601,7 +642,7 @@
 
   const TEXT_REC = new WeakMap();
   const ATTR_REC = new WeakMap();
-  const SKIP_CLOSEST = 'script, style, noscript, pre, code, textarea, .xterm, .CodeMirror, .editor-body, [data-no-i18n], .adb-qc-note, .fg-hist-name b, .fg-hist-sub, .adb-fg-name, .adb-fg-pkg, #fgAct, .adb-job-name, .adb-job-path, .adb-fs-row .node-name, .adb-tree-row .node-name, .adb-tree-size, .adb-fs-size, .adb-fs-date, .adb-fs-perm, .app-card-name, .app-card-pkg, .adb-app-title, .adb-app-pkg, .adb-qc-cmd, .adb-shell-wrap';
+  const SKIP_CLOSEST = 'script, style, noscript, pre, code, textarea, .xterm, .CodeMirror, .editor-body, [data-no-i18n], .adb-qc-note, .fg-hist-name b, .fg-hist-sub, .adb-fg-name, .adb-fg-pkg, #fgAct, .adb-job-name, .adb-job-path, .adb-fs-row .node-name, .adb-tree-row .node-name, .adb-tree-size, .adb-fs-size, .adb-fs-date, .adb-fs-perm, .app-card-name, .app-card-pkg, .adb-app-title, .adb-app-pkg, .adb-qc-cmd, .adb-shell-wrap, .adb-log-list';
   function allowedText(el){
     if (!el || !el.closest) return false;
     if (el.closest(SKIP_CLOSEST)) return false;

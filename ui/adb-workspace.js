@@ -52,9 +52,22 @@
     return (v / 1048576).toFixed(2) + ' MB/s';
   }
 
-  const adbXfers = [];
+  const adbXferBySerial = new Map();
+  const adbXferById = new Map();
   let adbXferSeq = 0;
   let adbXferPaint = 0;
+  function adbXferKey(serial){
+    return String(serial || '').trim();
+  }
+  function adbXferBucket(key){
+    let a = adbXferBySerial.get(key);
+    if (!a){ a = []; adbXferBySerial.set(key, a); }
+    return a;
+  }
+  function adbXferCurrent(){
+    const key = adbXferKey(activeSerial);
+    return key ? (adbXferBySerial.get(key) || []) : [];
+  }
   function adbXferLabel(type){
     return ({ upload:'上传', download:'下载', install:'安装', uninstall:'卸载', export:'导出' })[type] || '任务';
   }
@@ -69,7 +82,7 @@
     const runTxt = $('adbXferRunningText');
     const clearBtn = $('adbXferClear');
     if (!dock || !list) return;
-    const all = adbXfers;
+    const all = adbXferCurrent();
     dock.hidden = !all.length;
     if (all.length){
       const listH = Math.min(all.length, 6) * 29;
@@ -95,8 +108,8 @@
       const actionType = t.type === 'install' || t.type === 'uninstall' || t.type === 'export';
       const state = t.status === 'running'
         ? (t.size > 0 && t.pct > 0 ? Math.round(t.pct || 0) + '%' : '…')
-        : t.status === 'done' ? (actionType ? '完成' : '100%') : '失败';
-      const cls = t.status === 'running' ? 'running' : (t.status === 'done' ? 'done' : 'fail');
+        : t.status === 'done' ? (actionType ? '完成' : '100%') : t.status === 'canceled' ? '已取消' : '失败';
+      const cls = t.status === 'running' ? 'running' : (t.status === 'done' ? 'done' : (t.status === 'canceled' ? 'canceled' : 'fail'));
       const spd = t.status === 'running'
         ? (t.speed > 0 ? fmtSpeed(t.speed) : '—')
         : (t.status === 'done' && t.avgSpeed > 0 ? fmtSpeed(t.avgSpeed) : '—');
@@ -111,21 +124,28 @@
       </div>`;
     }).join('');
   }
-  function adbXferBegin(type, name, path, size){
+  function adbXferBegin(type, name, path, size, serial){
+    const key = adbXferKey(serial || activeSerial);
+    if (!key) return 0;
     const now = Date.now();
     const t = {
-      id:'ax' + (++adbXferSeq), type, name:name || String(path || '').split('/').pop() || '未命名',
+      id:'ax' + (++adbXferSeq), serial:key, type, name:name || String(path || '').split('/').pop() || '未命名',
       path:path || '', size:Number(size) || 0, status:'running', pct:0,
       ts:now, startTs:now, bytes:0, speed:0, avgSpeed:0, msg:'', dir:'',
       bpTs:now, bpBytes:0
     };
-    adbXfers.unshift(t);
-    if (adbXfers.length > 60) adbXfers.length = 60;
+    adbXferById.set(t.id, t);
+    const bucket = adbXferBucket(key);
+    bucket.unshift(t);
+    if (bucket.length > 60){
+      const dropped = bucket.splice(60);
+      dropped.forEach((x)=>{ adbXferById.delete(x.id); });
+    }
     adbXferTick();
     return t.id;
   }
   function adbXferUpdate(id, pct, bytes){
-    const t = adbXfers.find(x=>x.id === id);
+    const t = adbXferById.get(id);
     if (!t || t.status !== 'running') return;
     t.pct = Math.max(0, Math.min(100, Number(pct) || 0));
     if (typeof bytes === 'number' && isFinite(bytes)){
@@ -142,21 +162,22 @@
     adbXferTick();
   }
   function adbXferFinish(id, ok, extra){
-    const t = adbXfers.find(x=>x.id === id);
+    const t = adbXferById.get(id);
     if (!t) return;
     t.speed = 0;
-    t.status = ok ? 'done' : 'fail';
+    const canceled = !!(extra && extra.canceled);
+    t.status = canceled ? 'canceled' : (ok ? 'done' : 'fail');
     if (extra){
       if (extra.size) t.size = Number(extra.size) || t.size;
       if (extra.msg) t.msg = String(extra.msg);
       if (extra.dir) t.dir = String(extra.dir);
     }
-    if (ok){
+    if (ok && !canceled){
       t.pct = 100;
       if (t.size) t.bytes = Math.max(t.bytes || 0, t.size);
     }
     const dur = (Date.now() - (t.startTs || t.ts)) / 1000;
-    if (ok && t.bytes && dur > 0.2) t.avgSpeed = t.bytes / dur;
+    if (ok && !canceled && t.bytes && dur > 0.2) t.avgSpeed = t.bytes / dur;
     adbXferTick();
   }
   window.adbXfer = { begin:adbXferBegin, update:adbXferUpdate, finish:adbXferFinish };
@@ -167,16 +188,24 @@
       list.addEventListener('dblclick', (e)=>{
         const row = e.target.closest('.xfer-row.clickable');
         if (!row) return;
-        const t = adbXfers.find(x=>x.id === row.getAttribute('data-adb-xfer-id'));
+        const t = adbXferById.get(row.getAttribute('data-adb-xfer-id'));
         if (t && t.dir) fetch('/openfolder?path=' + encodeURIComponent(t.dir)).catch(()=>{});
       });
     }
     if (clearBtn){
       clearBtn.addEventListener('click', (e)=>{
         e.stopPropagation();
-        for (let i = adbXfers.length - 1; i >= 0; i--){
-          if (adbXfers[i].status !== 'running') adbXfers.splice(i, 1);
+        const key = adbXferKey(activeSerial);
+        if (!key) return;
+        const bucket = adbXferBySerial.get(key);
+        if (!bucket) return;
+        for (let i = bucket.length - 1; i >= 0; i--){
+          if (bucket[i].status !== 'running'){
+            adbXferById.delete(bucket[i].id);
+            bucket.splice(i, 1);
+          }
         }
+        if (!bucket.length) adbXferBySerial.delete(key);
         adbXferTick();
       });
     }
@@ -441,6 +470,22 @@
     }
   } catch(e){}
 
+  function fmtUptime(sec){
+    const n = Math.max(0, Math.floor(Number(sec) || 0));
+    const d = Math.floor(n / 86400);
+    const h = Math.floor((n % 86400) / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = n % 60;
+    if (d > 0) return d + '天 ' + h + '小时 ' + m + '分';
+    if (h > 0) return h + '小时 ' + m + '分';
+    if (m > 0) return m + '分 ' + s + '秒';
+    return s + '秒';
+  }
+  function uptimeBootTitle(sec){
+    const d = new Date(Date.now() - Math.max(0, Number(sec) || 0) * 1000);
+    const p = (n)=>String(n).padStart(2, '0');
+    return '开机于 ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
   function setText(id, v, title){
     const e = $(id);
     if (!e) return;
@@ -471,7 +516,7 @@
     return s.replace(/_?thermal$/i, '').replace(/_/g, ' ');
   }
   function mountLabel(m){
-    const map = {'/data':'内部存储','/':'系统分区','/system':'系统分区','/cache':'缓存分区','/vendor':'厂商分区','/storage/emulated':'共享存储'};
+    const map = {'/data':'内部存储','/':'System','/system':'System','/cache':'缓存分区','/vendor':'厂商分区','/storage/emulated':'共享存储'};
     return map[m] || m;
   }
   const SOC_VENDOR_LOCALE = {
@@ -534,6 +579,8 @@
     setText('adbHostRes', resDpi, resTitle);
     setText('adbHostGpu', gpu, gpuTitle);
     setText('adbHostKernel', r.kernel || '—', r.kernel || '—');
+    const uptimeSec = r.uptime != null && isFinite(Number(r.uptime)) ? Number(r.uptime) : null;
+    setText('adbHostUptime', uptimeSec == null ? '—' : fmtUptime(uptimeSec), uptimeSec == null ? '—' : uptimeBootTitle(uptimeSec));
     window.__adbUiInfo = {
       serial: serial,
       serialno: r.serialno || serial,
@@ -607,7 +654,7 @@
     const badge = $('adbRootBadge');
     if (badge){ badge.textContent = '离线'; badge.className = 'stat-badge warn'; badge.title = msg || '设备离线'; }
     setText('adbHostSerial', '离线', msg || '设备离线');
-    ['adbHostSoc','adbHostModel','adbHostAndroid','adbHostSdk','adbHostArch','adbHostRes','adbHostGpu','adbHostKernel','adbCpuInfo','adbMemText','adbMemRamPct']
+    ['adbHostSoc','adbHostModel','adbHostAndroid','adbHostSdk','adbHostArch','adbHostRes','adbHostGpu','adbHostKernel','adbHostUptime','adbCpuInfo','adbMemText','adbMemRamPct']
       .forEach((id)=>setText(id, '—'));
     setText('adbCpuSummary', '—');
     if (window.__adbUiInfo && window.__adbUiInfo.serial === activeSerial) window.__adbUiInfo = null;
@@ -1068,7 +1115,7 @@
     for (const local of list){
       const name = String(local).split(/[\\/]/).pop();
       if (window.toast) window.toast('正在上传 ' + name + ' → ' + path + ' …');
-      const xid = adbXferBegin('upload', name, joinPath(path, name), 0);
+      const xid = adbXferBegin('upload', name, joinPath(path, name), 0, serial);
       const r = await adbApi('file', { op:'push', serial, local, remote: path });
       if (r && r.ok){ ok++; adbXferFinish(xid, true); }
       else {
@@ -1172,7 +1219,7 @@
       if (window.toast) window.toast('正在上传 (' + (i + 1) + '/' + files.length + ') ' + name + ' → ' + target + ' …');
       const slash = it.rel.lastIndexOf('/');
       if (slash > 0) await adbApi('file', { op:'mkdir', serial, path: joinPath(target, it.rel.slice(0, slash)) });
-      const xid = adbXferBegin('upload', name, remote, it.file && it.file.size ? it.file.size : 0);
+      const xid = adbXferBegin('upload', name, remote, it.file && it.file.size ? it.file.size : 0, serial);
       const r = await uploadTreeBlob(serial, it.file, remote, xid);
       if (r && r.ok){ ok++; adbXferFinish(xid, true, { size: it.file && it.file.size }); }
       else {
@@ -1192,7 +1239,7 @@
     const pf = await fetch('/pickfolder').then((x)=>x.json()).catch(()=>({ok:0}));
     if (!pf.ok || !pf.path) return;
     if (window.toast) window.toast('正在下载 ' + baseNameOf(path) + ' …');
-    const xid = adbXferBegin('download', baseNameOf(path), path, 0);
+    const xid = adbXferBegin('download', baseNameOf(path), path, 0, serial);
     const r = await adbApi('file', { op:'pull', serial, remote: path, local: pf.path });
     if (r && r.ok){
       adbXferFinish(xid, true, { dir:pf.path });
@@ -1496,15 +1543,30 @@
     }
   });
 
+  window.__adbWorkspaceSyncInput = function(serial, text){
+    const key = String(serial || '').trim();
+    if (!key) return false;
+    let entry = frames.get(key);
+    if (!entry){
+      for (const e of frames.values()){ if (e && e.serial === key){ entry = e; break; } }
+    }
+    if (!entry || !entry.el || !entry.el.contentWindow) return false;
+    postToEntry(entry, { type:'adb-sync-input', d:String(text || '') }, !!entry.ready);
+    return true;
+  };
   window.__adbWorkspaceRefresh = function(serial){
     const key = String(serial || '').trim();
     if (!key || activeSerial !== key) return;
+    if (typeof statusCache !== 'undefined' && statusCache && statusCache.delete) statusCache.delete(key);
     loadStatus();
     loadSideProcs();
     loadAdbTree(key, true);
     const entry = currentEntry || frames.get(key);
     if (entry && entry.el && entry.el.contentWindow){
-      try { entry.el.contentWindow.postMessage({type:'adb-resume'}, location.origin); } catch(e){}
+      try {
+        entry.el.contentWindow.postMessage({type:'adb-resume'}, location.origin);
+        entry.el.contentWindow.postMessage({type:'adb-reconnect'}, location.origin);
+      } catch(e){}
     }
   };
   window.__adbWorkspaceActivate = function(s){
@@ -1515,6 +1577,7 @@
     deactivatingEntry = null;
     activeSession = s;
     activeSerial = serial;
+    paintAdbXfers();
     netSample = null;
     applyTreeVisibility();
     const icon = $('treePanelIcon');
@@ -1530,6 +1593,7 @@
     if (statusCache.has(serial)) renderStatus(statusCache.get(serial), serial);
     else {
       setText('adbHostSerial', serial, serial);
+      setText('adbHostUptime', '—');
       setText('adbHostModel', '—');
       setText('adbCpuSummary', '—');
     }
@@ -1537,6 +1601,7 @@
     loadSideProcs();
     startStatusTimer();
     sendToFrame({type:'adb-resume'});
+    if (s.adbOffline || s.mode !== 'live') sendToFrame({type:'adb-reconnect'});
     sendToFrame({type:'adb-relayout'});
     syncParentOverlay(true);
   };
@@ -1566,6 +1631,7 @@
     if (layout) layout.classList.remove('tree-hidden');
     activeSession = null;
     activeSerial = '';
+    paintAdbXfers();
     treeSerial = '';
     netSample = null;
     treeCache = new Map();
@@ -1608,6 +1674,7 @@
       if (layout) layout.classList.remove('tree-hidden');
       activeSession = null;
       activeSerial = '';
+      paintAdbXfers();
       treeSerial = '';
       netSample = null;
     }

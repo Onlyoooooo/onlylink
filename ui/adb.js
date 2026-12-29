@@ -61,7 +61,7 @@ function postParent(msg){
 function adbXferBegin(type, name, path, size){
   try {
     if (EMBED && window.parent && window.parent !== window && window.parent.adbXfer){
-      return window.parent.adbXfer.begin(type, name, path, size) || 0;
+      return window.parent.adbXfer.begin(type, name, path, size, SERIAL) || 0;
     }
   } catch(e){}
   return 0;
@@ -100,6 +100,16 @@ window.addEventListener('message', (ev)=>{
     pauseRemote();
   } else if (m.type === 'adb-resume'){
     resumeRemote();
+  } else if (m.type === 'adb-reconnect'){
+    resumeRemote();
+    (async()=>{
+      try {
+        await pollOnline(true);
+        if (S.online) await refreshAdbAfterReconnect();
+      } catch(e){}
+    })();
+  } else if (m.type === 'adb-sync-input' && typeof m.d === 'string'){
+    syncAdbShellInput(m.d);
   } else if (m.type === 'adb-theme' && m.theme){
     document.documentElement.dataset.theme = m.theme;
     if (m.vars && typeof m.vars === 'object'){
@@ -306,6 +316,7 @@ const S = {
   appDetail: null,
   appDetailPkg: '',
   appInstalling: false,
+  appInstallCancelReq: false,
   procs: [],
   procSortDesc: true,
   procInfoPid: 0,
@@ -320,12 +331,14 @@ const S = {
   remoteStarting: false,
   remoteStopping: false,
   remoteLaunching: false,
+  remoteVideo: null,
   remoteNotice: '',
   remotePaused: false,
   parentSuspended: false,
   remoteWasStarting: false,
   recording: false,
   recordName: '',
+  logcat: { items: [], last: '', loading: false, timer: 0, lastTime: '', renderedRows: [], renderedKey: '' },
   jobTrack: {},
   online: true,
   coverRequested: false,
@@ -342,6 +355,18 @@ S.parentSuspended = !!(EMBED && PAUSED_START);
 
 if ($('topSerial')) $('topSerial').textContent = SERIAL;
 
+let adbRecoverTimer = 0;
+let adbRecoverBusy = false;
+let adbRecoverPending = false;
+let adbRecoverSuppress = false;
+function scheduleAdbRecovery(delay){
+  if (adbRecoverSuppress) return;
+  if (adbRecoverTimer) clearTimeout(adbRecoverTimer);
+  adbRecoverTimer = setTimeout(()=>{
+    adbRecoverTimer = 0;
+    refreshAdbAfterReconnect();
+  }, Math.max(0, (delay == null ? 120 : delay)));
+}
 function setOnline(ok){
   const prev = S.online;
   S.online = ok;
@@ -352,24 +377,236 @@ function setOnline(ok){
     dot.title = ok ? '设备在线' : '设备离线';
   }
   postParent({ type:'adb-online', serial:SERIAL, online:ok, msg: ok ? '' : '设备离线' });
+  if (ok && !prev) scheduleAdbRecovery(120);
 }
-
-async function pollOnline(){
+async function pollOnline(skipRecovery){
   if (S.parentSuspended) return;
   try {
     const r = await fetch('/adb/devices', { cache: 'no-store' }).then((x)=>x.json());
     const dev = (r.devices || []).find((d)=>d.serial === SERIAL);
     const ok = !!dev && dev.state === 'device';
+    const old = adbRecoverSuppress;
+    if (skipRecovery) adbRecoverSuppress = true;
     setOnline(ok);
+    adbRecoverSuppress = old;
     if (ok && dev.model && !S.info){
       const td = $('topDevice');
       if (td) td.textContent = dev.model;
     }
   } catch(e) {}
 }
+function reconnectAdbShellForRecovery(){
+  const st = shellState;
+  if (!st || !st.opened) return;
+  try {
+    if (st.timer){ clearTimeout(st.timer); st.timer = 0; }
+    if (st.ws){ const w = st.ws; st.ws = null; w.onclose = null; try { w.close(); } catch(e){} }
+    st.manual = false;
+    st.retry = 0;
+    connectAdbShellInFrame();
+  } catch(e){}
+}
+async function refreshAdbAfterReconnect(){
+  if (adbRecoverSuppress) return;
+  if (adbRecoverBusy){ adbRecoverPending = true; return; }
+  adbRecoverBusy = true;
+  try {
+    const r = await fetch('/adb/devices', { cache: 'no-store' }).then((x)=>x.json()).catch(()=>null);
+    const dev = r && (r.devices || []).find((d)=>d.serial === SERIAL);
+    if (!dev || dev.state !== 'device'){ setOnline(false); return; }
+    S.info = null;
+    S.apps = [];
+    try { await loadWmSize(); } catch(e){}
+    try { await loadInfo(); } catch(e){}
+    try { await loadForeground(); } catch(e){}
+    const tab = S.tab || 'remote';
+    if (tab === 'files'){
+      loadFiles(S.filesPath || '/');
+    } else if (tab === 'apps'){
+      loadApps(true);
+    } else if (tab === 'procs'){
+      loadApps();
+      loadProcs();
+      startProcTimer();
+    } else if (tab === 'partitions'){
+      loadPartitions();
+      startJobsTimer();
+    } else if (tab === 'logcat'){
+      S.logcat.last = '';
+      enterLogcat();
+    } else if (tab === 'remote'){
+      S.coverRequested = false;
+      S.coverLoaded = false;
+      loadCover(true);
+      enterRemote();
+    } else if (tab === 'shell'){
+      reconnectAdbShellForRecovery();
+    }
+    if (!S.fgTimer && tab !== 'local') startFgTimer();
+    try { syncScrcpyStatus(); } catch(e){}
+    try { syncRecordState(); } catch(e){}
+    postParent({ type:'adb-online', serial:SERIAL, online:true, msg:'' });
+  } finally {
+    adbRecoverBusy = false;
+    if (adbRecoverPending){ adbRecoverPending = false; scheduleAdbRecovery(60); }
+  }
+}
+
+const LOG_LEVELS = 'VDIWEFA';
+function parseLogItem(raw){
+  const m = String(raw || '').match(/^(\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([A-Z])\s+([^:]*):\s?(.*)$/);
+  if (!m) return { raw:String(raw || ''), time:'', pid:'', lvl:'', tag:'', msg:String(raw || '') };
+  return { raw:String(raw || ''), time:m[1], pid:m[2], lvl:m[4], tag:m[5].trim(), msg:m[6] };
+}
+function logRowHtml(it){
+  if (!it.lvl) return '<div class="adb-log-line"><span class="adb-log-msg">' + esc(it.raw) + '</span></div>';
+  const cls = LOG_LEVELS.includes(it.lvl) ? ' lvl-' + it.lvl : '';
+  return '<div class="adb-log-line' + cls + '"><span class="adb-log-time">' + esc(it.time) + '</span><span class="adb-log-p">' + esc(it.pid) + '</span><span class="adb-log-lvl">' + esc(it.lvl) + '</span><span class="adb-log-tag" title="' + esc(it.tag) + '">' + esc(it.tag) + '</span><span class="adb-log-msg">' + esc(it.msg) + '</span></div>';
+}
+function filteredLogItems(){
+  const minLevel = ($('logLevel') && $('logLevel').value) || 'V';
+  const minIdx = Math.max(0, LOG_LEVELS.indexOf(minLevel));
+  const tags = (($('logTag') && $('logTag').value) || '').split(',').map((x)=>x.trim().toLowerCase()).filter(Boolean);
+  const kw = (($('logSearch') && $('logSearch').value) || '').trim().toLowerCase();
+  const out = [];
+  for (const it of S.logcat.items){
+    if (it.lvl){
+      const li = LOG_LEVELS.indexOf(it.lvl);
+      if (li >= 0 && li < minIdx) continue;
+      if (tags.length && !tags.some((t)=>it.tag.toLowerCase().includes(t))) continue;
+    } else if (tags.length && minLevel !== 'V'){
+      continue;
+    }
+    if (kw && !it.raw.toLowerCase().includes(kw)) continue;
+    out.push(it);
+  }
+  return out;
+}
+function logcatFilterKey(){
+  const level = ($('logLevel') && $('logLevel').value) || 'V';
+  const tags = ($('logTag') && $('logTag').value) || '';
+  const kw = ($('logSearch') && $('logSearch').value) || '';
+  return level + '\u0001' + tags + '\u0001' + kw;
+}
+function renderLogcat(force){
+  const lc = S.logcat;
+  const wrap = $('logWrap');
+  const list = $('logList');
+  if (!list) return;
+  const key = logcatFilterKey();
+  const prev = Array.isArray(lc.renderedRows) ? lc.renderedRows : [];
+  const sameFilter = !force && lc.renderedKey === key;
+  const stick = !wrap || (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 48);
+  const filtered = filteredLogItems();
+  const MAX_ROWS = 2000;
+  const cap = filtered.length > MAX_ROWS ? filtered.slice(filtered.length - MAX_ROWS) : filtered;
+  const sameRaw = (a, b)=>!!a && !!b && a.raw === b.raw;
+  let mutated = false;
+  if (sameFilter && prev.length === cap.length && prev.length > 0 && prev.every((it, i)=>sameRaw(it, cap[i]))){
+  } else if (sameFilter && cap.length >= prev.length && prev.every((it, i)=>sameRaw(it, cap[i]))){
+    const added = cap.slice(prev.length);
+    if (!prev.length) list.innerHTML = '';
+    if (added.length){
+      list.insertAdjacentHTML('beforeend', added.map(logRowHtml).join(''));
+      mutated = true;
+    }
+  } else if (sameFilter && prev.length && cap.length){
+    let start = cap[0] ? prev.indexOf(cap[0]) : -1;
+    if (start <= 0){
+      for (let i = prev.length - 1; i > 0; i--){
+        if (!sameRaw(prev[i], cap[0])) continue;
+        const overlapLen = Math.min(prev.length - i, cap.length);
+        let ok = true;
+        for (let j = 0; j < overlapLen; j++){ if (!sameRaw(prev[i + j], cap[j])){ ok = false; break; } }
+        if (ok){ start = i; break; }
+      }
+    }
+    if (start > 0){
+      const overlap = Math.min(prev.length - start, cap.length);
+      const remove = prev.length - overlap;
+      const added = cap.slice(overlap);
+      let removedH = 0;
+      for (let i = 0; i < remove; i++){
+        const el = list.firstElementChild;
+        if (!el) break;
+        if (wrap && !stick) removedH += el.offsetHeight || 0;
+        list.removeChild(el);
+      }
+      if (wrap && !stick && removedH) wrap.scrollTop = Math.max(0, wrap.scrollTop - removedH);
+      if (added.length) list.insertAdjacentHTML('beforeend', added.map(logRowHtml).join(''));
+      mutated = true;
+    } else {
+      list.innerHTML = cap.length ? cap.map(logRowHtml).join('') : '<div class="adb-empty">' + (lc.items.length ? '没有匹配的日志' : '暂无日志') + '</div>';
+      mutated = true;
+    }
+  } else {
+    list.innerHTML = cap.length ? cap.map(logRowHtml).join('') : '<div class="adb-empty">' + (lc.items.length ? '没有匹配的日志' : '暂无日志') + '</div>';
+    mutated = true;
+  }
+  lc.renderedRows = cap;
+  lc.renderedKey = key;
+  if (stick && wrap && (mutated || force)) wrap.scrollTop = wrap.scrollHeight;
+  const st = $('logStatus');
+  if (st) st.textContent = '显示 ' + cap.length + ' / 共 ' + lc.items.length + ' 行' + (lc.lastTime ? ' · 更新 ' + lc.lastTime : '');
+}
+async function loadLogcat(force){
+  const lc = S.logcat;
+  if (lc.loading) return;
+  if (!force && (!S.tab || S.tab !== 'logcat')) return;
+  lc.loading = true;
+  const r = await api('logcat_poll', { serial: SERIAL, lines: 1200 });
+  lc.loading = false;
+  if (S.tab !== 'logcat') return;
+  if (!r || !r.ok){
+    const st = $('logStatus');
+    if (st) st.textContent = (r && (r.error || r.msg)) || '读取日志失败';
+    if (!lc.items.length && $('logList')) $('logList').innerHTML = '<div class="adb-empty">' + esc((r && (r.error || r.msg)) || '读取日志失败') + '</div>';
+    return;
+  }
+  const rawLines = Array.isArray(r.lines) ? r.lines : [];
+  if (!rawLines.length){
+    if (!lc.renderedKey) renderLogcat();
+    return;
+  }
+  const fresh = rawLines.map(parseLogItem);
+  let changed = false;
+  if (!lc.items.length){
+    lc.items = fresh;
+    lc.last = fresh[fresh.length - 1].raw;
+    changed = true;
+  } else {
+    let idx = -1;
+    for (let i = fresh.length - 1; i >= 0; i--){
+      if (fresh[i].raw === lc.last){ idx = i; break; }
+    }
+    const add = idx >= 0 ? fresh.slice(idx + 1) : fresh;
+    if (add.length){
+      lc.items = lc.items.concat(add);
+      if (lc.items.length > 6000) lc.items = lc.items.slice(lc.items.length - 6000);
+      lc.last = fresh[fresh.length - 1].raw;
+      changed = true;
+    }
+  }
+  if (changed || !lc.lastTime) lc.lastTime = new Date().toLocaleTimeString('zh-CN', { hour12:false });
+  if (changed || !lc.renderedKey) renderLogcat();
+}
+function enterLogcat(){
+  const lc = S.logcat;
+  if (!lc.items.length && $('logList')) $('logList').innerHTML = '<div class="adb-empty">正在读取日志…</div>';
+  loadLogcat(true);
+  clearInterval(lc.timer);
+  lc.timer = setInterval(()=>{
+    if (S.tab === 'logcat' && !S.parentSuspended && !document.hidden && $('logAuto') && $('logAuto').checked) loadLogcat();
+  }, 1000);
+}
+function leaveLogcat(){
+  clearInterval(S.logcat.timer);
+  S.logcat.timer = 0;
+}
 
 function switchTab(tab){
   S.tab = tab;
+  if (tab !== 'logcat') leaveLogcat();
   if (tab !== 'shell'){ const fab = $('shellCopyFab'); if (fab) fab.hidden = true; const h = $('shellSelHandles'); if (h) h.hidden = true; closeCmdPop(); }
   if (tab !== 'local'){ const fab = $('localCopyFab'); if (fab) fab.hidden = true; const h = $('localSelHandles'); if (h) h.hidden = true; closeLocalCmdPop(); }
   document.querySelectorAll('.adb-tab[data-tab]').forEach((b)=>b.classList.toggle('active', b.dataset.tab === tab));
@@ -385,6 +622,7 @@ function switchTab(tab){
   else if (tab === 'procs'){ if (!S.apps.length) loadApps(); loadProcs(); }
   else if (tab === 'remote'){ enterRemote(); loadForeground(); }
   else if (tab === 'partitions'){ loadPartitions(); if (S.info) renderEmmc(S.info); else loadInfo(); }
+  else if (tab === 'logcat'){ enterLogcat(); }
   startFgTimer();
   if (tab !== 'procs') stopProcTimer();
   if (tab !== 'partitions') stopJobsTimer();
@@ -400,7 +638,7 @@ function progressBar(pct, cls){
 }
 
 function parseLifeVals(raw){
-  return String(raw || '').trim().split(/\s+/).filter(Boolean).map((x)=>parseInt(x.replace(/^0x/i, ''), 16)).filter((n)=>Number.isFinite(n));
+  return String(raw || '').trim().split(/\s+/).filter(Boolean).map((x)=>parseInt(x.replace(/^0x/i, ''), 16)).filter((n)=>Number.isFinite(n) && n > 0);
 }
 function lifeRange(v){
   const map = {1:'0–10%',2:'10–20%',3:'20–30%',4:'30–40%',5:'40–50%',6:'50–60%',7:'60–70%',8:'70–80%',9:'80–90%',10:'90–100%',11:'已超出寿命'};
@@ -410,18 +648,19 @@ function renderEmmc(r){
   const host = $('ovEmmc');
   const list = r.emmc || [];
   if (!list.length){
-    host.innerHTML = '<div class="adb-empty">未读取到 eMMC 健康信息</div>';
+    host.innerHTML = '<div class="adb-empty">未读取到 eMMC / UFS 健康信息</div>';
     return;
   }
   host.innerHTML = list.map((e)=>{
+    const isUfs = e.bus === 'ufs' || /^ufs/i.test(String(e.name || '')) || String(e.disk || '').includes('ufs');
     const vals = parseLifeVals(e.life_raw);
     const maxLife = vals.length ? Math.max.apply(null, vals) : 0;
     const remainMin = maxLife > 0 ? Math.max(0, 100 - Math.min(maxLife, 10) * 10) : 0;
     const health = e.health || '未知';
-    const cls = health === '良好' ? 'good' : (health === '注意' ? 'warn' : 'bad');
-    const healthLabel = health === '良好' ? '健康 · 良好' : (health === '注意' ? '注意 · 需关注' : '告警 · 寿命不足');
-    const eolColor = e.pre_eol === '01' ? 'var(--accent-2)' : (e.pre_eol === '02' ? 'var(--amber)' : 'var(--red)');
-    const labels = vals.length >= 2 ? ['SLC 寿命','MLC 寿命'] : ['寿命消耗'];
+    const cls = health === '良好' ? 'good' : (health === '注意' ? 'warn' : (health === '告警' ? 'bad' : 'unknown'));
+    const healthLabel = health === '良好' ? '健康 · 良好' : (health === '注意' ? '注意 · 需关注' : (health === '告警' ? '告警 · 寿命不足' : '未读取到寿命信息'));
+    const eolColor = e.pre_eol === '01' ? 'var(--accent-2)' : (e.pre_eol === '02' ? 'var(--amber)' : (e.pre_eol === '03' ? 'var(--red)' : 'var(--text-dim)'));
+    const labels = isUfs ? ['寿命估计 A','寿命估计 B'] : (vals.length >= 2 ? ['SLC 寿命','MLC 寿命'] : ['寿命消耗']);
     const lifeRows = vals.length ? vals.map((v, i)=>{
       const pct = Math.max(0, Math.min(100, v * 10));
       const barCls = v >= 9 ? 'bad' : (v >= 7 ? 'warn' : '');
@@ -429,29 +668,40 @@ function renderEmmc(r){
         '<div class="emmc-life-head"><b>' + esc(labels[i] || ('区域 ' + (i + 1))) + '</b><span>已消耗 ' + esc(lifeRange(v)) + '</span></div>' +
         progressBar(pct, barCls) +
       '</div>';
-    }).join('') : '<div class="adb-sub">未返回寿命寄存器数据</div>';
+    }).join('') : '<div class="adb-sub">未读取到寿命数据（可能内核未提供）</div>';
     const remainTxt = (maxLife > 0 && maxLife <= 10) ? ('≥ ' + remainMin + '%') : (maxLife > 10 ? '已超设计寿命' : '未知');
     const diskName = String(e.disk || '').split('/').pop();
-    return '<div class="emmc-disk">' +
+    const typeTag = isUfs ? 'UFS' : 'eMMC';
+    const moreRows = isUfs ? [
+      ['设备路径', e.disk, true],
+      ['厂商', e.manfid, false],
+      ['序列号', e.cid, false],
+      ['固件版本', e.fwrev, false],
+      ['原始寿命值', e.life_raw, false],
+    ] : [
+      ['设备路径', e.disk, true],
+      ['CID', e.cid, false],
+      ['生产日期', e.date, false],
+      ['固件版本', e.fwrev, false],
+      ['原始寿命值', e.life_raw, false],
+    ];
+    return '<div class="emmc-disk' + (isUfs ? ' ufs' : '') + '">' +
       '<div class="emmc-head">' +
-        '<span class="emmc-name">' + esc(e.name || 'eMMC') + '</span>' +
+        '<span class="emmc-type ' + (isUfs ? 'ufs' : 'emmc') + '">' + typeTag + '</span>' +
+        '<span class="emmc-name">' + esc(e.name || typeTag) + '</span>' +
         '<span class="emmc-cap">' + esc(e.size ? fmtBytes(e.size) : '') + '</span>' +
         '<span class="emmc-badge ' + cls + '">' + esc(healthLabel) + '</span>' +
         '<span class="adb-spacer"></span>' +
         '<span class="adb-sub">' + esc(diskName) + '</span>' +
       '</div>' +
       '<div class="emmc-panel">' +
-        '<div><div class="emmc-box-k">预计剩余寿命</div><div class="emmc-box-v">' + esc(remainTxt) + '</div><div class="emmc-box-sub">按厂商寿命寄存器估算</div></div>' +
-        '<div><div class="emmc-box-k">寿命预警</div><div class="emmc-box-v" style="color:' + eolColor + '">' + esc(e.pre_eol_label || '未知') + '</div><div class="emmc-box-sub">' + (e.pre_eol === '01' ? '厂商未报告寿命预警' : '建议尽快备份并更换存储') + '</div></div>' +
+        '<div><div class="emmc-box-k">预计剩余寿命</div><div class="emmc-box-v">' + esc(remainTxt) + '</div><div class="emmc-box-sub">' + (isUfs ? '按 UFS 寿命估计寄存器估算' : '按厂商寿命寄存器估算') + '</div></div>' +
+        '<div><div class="emmc-box-k">寿命预警</div><div class="emmc-box-v" style="color:' + eolColor + '">' + esc(e.pre_eol_label || '未知') + '</div><div class="emmc-box-sub">' + (e.pre_eol === '01' ? '厂商未报告寿命预警' : (e.pre_eol ? '建议尽快备份并更换存储' : '内核未提供或暂不支持读取')) + '</div></div>' +
       '</div>' +
       '<div class="emmc-life-grid' + (vals.length < 2 ? ' single' : '') + '">' + lifeRows + '</div>' +
       '<div class="emmc-more">' +
         '<div class="emmc-more-grid">' +
-          '<span class="k">设备路径</span><span class="v copyable" data-copy="' + esc(e.disk || '') + '" data-copy-label="设备路径" title="双击复制">' + esc(e.disk || '—') + '</span>' +
-          '<span class="k">CID</span><span class="v">' + esc(e.cid || '—') + '</span>' +
-          '<span class="k">生产日期</span><span class="v">' + esc(e.date || '—') + '</span>' +
-          '<span class="k">固件版本</span><span class="v">' + esc(e.fwrev || '—') + '</span>' +
-          '<span class="k">原始寿命值</span><span class="v">' + esc(e.life_raw || '—') + '</span>' +
+          moreRows.map((row)=>'<span class="k">' + row[0] + '</span><span class="v' + (row[2] ? ' copyable' : '') + '"' + (row[2] ? ' data-copy="' + esc(row[1] || '') + '" data-copy-label="' + row[0] + '" title="双击复制"' : '') + '>' + esc(row[1] || '—') + '</span>').join('') +
         '</div>' +
       '</div>' +
     '</div>';
@@ -473,7 +723,7 @@ function infoItem(k, v, mono, raw, cls){
   return '<div class="info-item' + (cls ? ' ' + cls : '') + '"><div class="info-k">' + esc(k) + '</div><div class="info-v' + (mono ? ' mono' : '') + '" title="' + esc(txt) + '">' + (raw != null ? raw : esc(txt)) + '</div></div>';
 }
 function mountLabel(m){
-  const map = {'/data':'内部存储','/':'系统分区','/system':'系统分区','/cache':'缓存分区','/vendor':'厂商分区','/storage/emulated':'共享存储'};
+  const map = {'/data':'内部存储','/':'System','/system':'System','/cache':'缓存分区','/vendor':'厂商分区','/storage/emulated':'共享存储'};
   return map[m] || m;
 }
 
@@ -1062,7 +1312,12 @@ function showCtxMenu(x, y, items){
 document.addEventListener('click', (e)=>{
   if (ctxMenuEl && e.target && !(e.target.closest && (e.target.closest('.ctx-menu') || e.target.closest('select.adb-select')))) hideCtxMenu();
 }, true);
-document.addEventListener('scroll', hideCtxMenu, true);
+document.addEventListener('scroll', (e)=>{
+  if (!ctxMenuEl) return;
+  const t = e.target;
+  if (t && t.nodeType === 1 && (t.id === 'logWrap' || (t.closest && t.closest('#logWrap')))) return;
+  hideCtxMenu();
+}, true);
 document.addEventListener('keydown', (e)=>{ if (e.key === 'Escape') hideCtxMenu(); }, true);
 window.addEventListener('blur', hideCtxMenu);
 $('fileBody').addEventListener('contextmenu', (e)=>{
@@ -1802,29 +2057,87 @@ async function showAppDetail(pkg, fallback){
   });
   render();
 }
+async function cancelApkInstall(){
+  if (!S.appInstalling || S.appInstallCancelReq) return;
+  S.appInstallCancelReq = true;
+  const btn = $('appInstall');
+  if (btn){
+    btn.textContent = '正在取消…';
+    btn.disabled = true;
+  }
+  const r = await api('app', { op: 'install_cancel', serial: SERIAL });
+  if (!S.appInstalling) return;
+  if (!r || !r.ok){
+    S.appInstallCancelReq = false;
+    if (btn){
+      btn.disabled = false;
+      btn.textContent = '取消安装';
+      btn.title = '点击取消当前安装任务';
+    }
+    toast('取消失败：' + ((r && (r.error || r.msg)) || '请重试'), 'err');
+  } else {
+    toast('正在取消安装…');
+  }
+}
 async function installApkPaths(paths){
   if (!paths || !paths.length || S.appInstalling) return;
   S.appInstalling = true;
+  S.appInstallCancelReq = false;
   const btn = $('appInstall');
-  const oldText = btn.textContent;
-  btn.disabled = true;
-  let ok = 0, fail = 0;
-  const fails = [];
-  for (let i = 0; i < paths.length; i++){
-    const p = paths[i];
-    const name = p.split(/[\\/]/).pop() || p;
-    btn.textContent = paths.length > 1 ? ('安装中 ' + (i + 1) + '/' + paths.length) : '安装中…';
-    toast('正在安装' + (paths.length > 1 ? ' (' + (i + 1) + '/' + paths.length + ')' : '') + ' · ' + name + ' …');
-    const xid = adbXferBegin('install', name, p, 0);
-    const r = await api('app', { op: 'install', serial: SERIAL, path: p });
-    adbXferFinish(xid, !!(r && r.ok), { msg: (r && (r.error || r.msg)) || '' });
-    if (r.ok) ok++;
-    else { fail++; fails.push(name + '：' + (r.error || r.msg || '安装失败')); }
+  const oldText = btn ? btn.textContent : '安装 APK';
+  const oldTitle = btn ? btn.title : '';
+  if (btn){
+    btn.disabled = false;
+    btn.classList.add('danger');
+    btn.title = '点击取消当前安装任务';
   }
-  S.appInstalling = false;
-  btn.disabled = false;
-  btn.textContent = oldText;
-  if (!fail){
+  let ok = 0, fail = 0, canceled = false;
+  const fails = [];
+  try {
+    for (let i = 0; i < paths.length; i++){
+      if (S.appInstallCancelReq){ canceled = true; break; }
+      const p = paths[i];
+      const name = p.split(/[\\/]/).pop() || p;
+      if (btn) btn.textContent = paths.length > 1 ? ('取消安装 ' + (i + 1) + '/' + paths.length) : '取消安装';
+      toast('正在安装' + (paths.length > 1 ? ' (' + (i + 1) + '/' + paths.length + ')' : '') + ' · ' + name + ' …');
+      const xid = adbXferBegin('install', name, p, 0);
+      let r;
+      try {
+        r = await api('app', { op: 'install', serial: SERIAL, path: p });
+      } catch(e) {
+        r = { ok: false, error: String(e) };
+      }
+      if (r && r.ok){
+        adbXferFinish(xid, true, { msg: r.msg || '' });
+        ok++;
+      } else if (S.appInstallCancelReq || /已取消安装/.test((r && (r.error || r.msg)) || '')){
+        adbXferFinish(xid, false, { msg: '已取消安装', canceled: true });
+        canceled = true;
+        break;
+      } else {
+        const emsg = (r && (r.error || r.msg)) || '安装失败';
+        adbXferFinish(xid, false, { msg: emsg });
+        fail++;
+        fails.push(name + '：' + emsg);
+      }
+      if (S.appInstallCancelReq){ canceled = true; break; }
+    }
+  } catch(e) {
+    fail++;
+    fails.push('安装异常：' + String(e));
+  } finally {
+    S.appInstalling = false;
+    S.appInstallCancelReq = false;
+    if (btn){
+      btn.disabled = false;
+      btn.textContent = oldText;
+      btn.title = oldTitle;
+      btn.classList.remove('danger');
+    }
+  }
+  if (canceled){
+    toast(ok > 0 ? ('安装已取消（已完成 ' + ok + ' 个）') : '已取消安装', 'err');
+  } else if (!fail){
     toast(paths.length > 1 ? ('全部安装成功（' + ok + ' 个）') : '安装成功', 'ok');
   } else {
     toast('安装完成：成功 ' + ok + ' 个，失败 ' + fail + ' 个', 'err');
@@ -1857,7 +2170,7 @@ async function installApkFolderFlow(){
   await installApkPaths(paths);
 }
 $('appInstall').addEventListener('click', (e)=>{
-  if (S.appInstalling) return;
+  if (S.appInstalling){ cancelApkInstall(); return; }
   const btn = e.currentTarget;
   const r = btn.getBoundingClientRect();
   showCtxMenu(r.right - 210, r.bottom + 4, [
@@ -2304,8 +2617,12 @@ function fitRemoteStage(){
   const hr = host.getBoundingClientRect();
   if (hr.width < 10 || hr.height < 10) return;
   let vw = 16, vh = 9;
-  const wm = S.info && S.info.wm;
-  if (wm && wm.width > 0 && wm.height > 0){ vw = wm.width; vh = wm.height; }
+  if (S.remoteVideo && S.remoteVideo.w > 0 && S.remoteVideo.h > 0){
+    vw = S.remoteVideo.w; vh = S.remoteVideo.h;
+  } else {
+    const wm = S.info && S.info.wm;
+    if (wm && wm.width > 0 && wm.height > 0){ vw = wm.width; vh = wm.height; }
+  }
   const ratio = vw / vh;
   let w = hr.width, h = w / ratio;
   if (h > hr.height){ h = hr.height; w = h * ratio; }
@@ -2399,10 +2716,10 @@ function startScrcpyPolling(){
     await syncScrcpyStatus();
     if (seq !== scPollSeq || S.tab !== 'remote' || S.parentSuspended) return;
     const fast = !!(S.remoteLaunching || S.remoteStarting || S.remoteStopping);
-    S.remotePollTimer = setTimeout(tick, fast ? 250 : 1000);
+    S.remotePollTimer = setTimeout(tick, fast ? 250 : 650);
   };
   const fast = !!(S.remoteLaunching || S.remoteStarting || S.remoteStopping);
-  S.remotePollTimer = setTimeout(tick, fast ? 250 : 1000);
+  S.remotePollTimer = setTimeout(tick, fast ? 250 : 650);
 }
 let scStatusBusy = false;
 let scStatusEpoch = 0;
@@ -2423,10 +2740,28 @@ async function syncScrcpyStatus(){
     const starting = running && (r.starting || []).includes(SERIAL);
     const wasActive = S.remoteRunning || S.remoteStarting || S.remoteEmbedded || S.remoteDetached;
     const prevStarting = S.remoteStarting;
+    const prevVideo = S.remoteVideo;
     S.remoteRunning = running;
     S.remoteEmbedded = embedded;
     S.remoteDetached = detached;
     S.remoteStarting = starting;
+    if (!running){
+      S.remoteVideo = null;
+    } else {
+      const sz = r.sizes && r.sizes[SERIAL];
+      if (sz && sz.w >= 1 && sz.h >= 1){
+        S.remoteVideo = { w: +sz.w, h: +sz.h };
+      }
+    }
+    const videoChanged = !!(prevVideo && S.remoteVideo && (Math.round(prevVideo.w) !== Math.round(S.remoteVideo.w) || Math.round(prevVideo.h) !== Math.round(S.remoteVideo.h)));
+    if (videoChanged && (embedded || detached)){
+      scheduleRemoteFit();
+      if (embedded && placeActive){
+        setTimeout(schedulePlace, 240);
+        setTimeout(schedulePlace, 900);
+        setTimeout(schedulePlace, 1800);
+      }
+    }
     if (!running && prevStarting && !S.remoteStopping) toast('scrcpy 已退出，请检查设备连接', 'err');
     if (wasActive && !running){
       S.remotePaused = false;
@@ -2555,9 +2890,15 @@ async function startScrcpyWithMode(embed){
   if (!r || !r.ok){
     S.remoteStarting = false;
     S.remoteRunning = false;
+    S.remoteVideo = null;
     updateRemoteUi();
     toast((r && r.error) || '启动失败', 'err');
     return;
+  }
+  if (r.w >= 1 && r.h >= 1){
+    S.remoteVideo = { w: +r.w, h: +r.h };
+    scheduleRemoteFit();
+    if (embed && placeActive) setTimeout(schedulePlace, 240);
   }
   startScrcpyPolling();
   syncScrcpyStatus();
@@ -2907,6 +3248,7 @@ async function stopRemoteCast(){
   stopScrcpyPolling();
   S.remoteRunning = false; S.remoteEmbedded = false; S.remoteDetached = false; S.remoteStarting = false;
   S.remotePaused = false;
+  S.remoteVideo = null;
   if (previewUrl) useCoverBlob(previewUrl);
   else loadCover(true);
   const minShow = 520 - (Date.now() - stopShownAt);
@@ -2952,7 +3294,7 @@ async function loadPartitions(){
     return;
   }
   S.partData = r;
-  $('partRoot').innerHTML = r.rooted ? '<span class="adb-tag green">已 Root · 可备份分区</span>' : '<span class="adb-tag red">未 Root · 分区备份不可用</span>';
+  $('partRoot').innerHTML = r.rooted ? '<span class="adb-tag green">已 Root · 可备份与还原分区</span>' : '<span class="adb-tag red">未 Root · 分区备份与还原不可用</span>';
   const parts = r.partitions || [];
   const whole = parts.find((p)=>p.whole);
   const wholeBtn = $('backupWhole');
@@ -2973,7 +3315,7 @@ async function loadPartitions(){
   $('partBody').innerHTML = parts.map((p, i)=>{
     return '<tr><td class="name mono">' + esc(p.name) + (p.whole ? ' <span class="adb-tag amber">整盘</span>' : '') + '</td>' +
       '<td class="mono copyable" data-copy="' + esc(p.dev) + '" data-copy-label="设备路径" title="双击复制">' + esc(p.dev) + '</td><td class="mono">' + fmtBytes(p.size) + '</td>' +
-      '<td><button class="adb-btn small" data-part="' + i + '" type="button"' + (r.rooted ? '' : ' disabled') + '>备份</button></td></tr>';
+      '<td><span style="display:inline-flex;gap:6px"><button class="adb-btn small" data-part="' + i + '" type="button"' + (r.rooted ? '' : ' disabled') + '>备份</button><button class="adb-btn small danger" data-part-restore="' + i + '" type="button"' + (r.rooted ? '' : ' disabled') + '>还原</button></span></td></tr>';
   }).join('');
   if (!$('backupDir').value) {
     try { $('backupDir').value = localStorage.getItem('onlylink.adb.backupDir') || ''; } catch(e){}
@@ -3030,7 +3372,176 @@ $('backupWhole').addEventListener('click', ()=>{
   if (!b.dataset.dev) return;
   startBackup('emmc_full', b.dataset.dev, +b.dataset.total || 0);
 });
-$('partBody').addEventListener('click', (e)=>{
+let appPickLoading = false;
+function closeAppPicker(){
+  const mask = $('appPickMask');
+  if (mask) mask.hidden = true;
+}
+function openAppPicker(){
+  const mask = $('appPickMask');
+  if (!mask) return;
+  const inp = $('appPickSearch');
+  if (inp) inp.value = '';
+  const clr = $('appPickSearchClear');
+  if (clr) clr.hidden = true;
+  mask.hidden = false;
+  loadAppPicker(false);
+  setTimeout(()=>{ try { if (inp) inp.focus(); } catch(e){} }, 40);
+}
+function filteredPickerApps(){
+  const q = ($('appPickSearch') && $('appPickSearch').value || '').trim().toLowerCase();
+  const all = (S.apps || []).slice().sort((a, b)=>{
+    const sys = (a.system ? 1 : 0) - (b.system ? 1 : 0);
+    if (sys) return sys;
+    const an = String(a.label || a.pkg || '').toLowerCase();
+    const bn = String(b.label || b.pkg || '').toLowerCase();
+    return an.localeCompare(bn);
+  });
+  if (!q) return all;
+  return all.filter((a)=>String(a.pkg || '').toLowerCase().includes(q) || String(a.label || '').toLowerCase().includes(q) || String(a.path || '').toLowerCase().includes(q));
+}
+function renderAppPicker(){
+  const list = $('appPickList');
+  if (!list) return;
+  const all = S.apps || [];
+  const items = filteredPickerApps();
+  const cnt = $('appPickCount');
+  if (cnt) cnt.textContent = all.length ? ('显示 ' + items.length + ' / 共 ' + all.length + ' 个应用') : '';
+  if (!all.length){
+    list.innerHTML = '<div class="adb-empty">未读取到应用列表，可点击「刷新」重试</div>';
+    return;
+  }
+  if (!items.length){
+    list.innerHTML = '<div class="adb-empty">没有匹配的应用</div>';
+    return;
+  }
+  const cur = ($('appDataPkg') && $('appDataPkg').value || '').trim();
+  list.innerHTML = items.map((a)=>{
+    const name = String(a.label || '').trim() || a.pkg;
+    const sel = a.pkg === cur ? ' cur' : '';
+    return '<button class="app-pick-row' + sel + '" type="button" data-pkg="' + esc(a.pkg) + '" title="' + esc(name + '\n' + a.pkg + (a.path ? '\n' + a.path : '')) + '">' +
+      '<span class="app-pick-main">' +
+        '<span class="app-pick-name">' + esc(name) + '</span>' +
+        '<span class="app-pick-pkg">' + esc(a.pkg) + '</span>' +
+      '</span>' +
+      '<span class="app-pick-tag">' + (a.system ? '系统' : '用户') + '</span>' +
+    '</button>';
+  }).join('');
+  list.scrollTop = 0;
+}
+async function loadAppPicker(force){
+  if (appPickLoading) return;
+  const list = $('appPickList');
+  if (!force && S.apps && S.apps.length){
+    renderAppPicker();
+    return;
+  }
+  appPickLoading = true;
+  if (list) list.innerHTML = '<div class="adb-empty"><span class="adb-loading"></span> 正在读取应用列表…</div>';
+  const refreshBtn = $('appPickRefresh');
+  if (refreshBtn) refreshBtn.disabled = true;
+  try {
+    const r = await api('apps', { serial: SERIAL, meta: false, cached: !force });
+    if (!r || !r.ok){
+      if (!S.apps || !S.apps.length){
+        if (list) list.innerHTML = '<div class="adb-empty">' + esc((r && r.error) || '读取应用列表失败') + '</div>';
+        return;
+      }
+    } else {
+      S.apps = r.apps || [];
+    }
+    if (S.tab === 'apps') renderApps();
+    renderAppPicker();
+    if (S.apps && S.apps.length && S.apps.some((a)=>!a.label)){
+      try {
+        const items = S.apps.map((a)=>({ pkg:a.pkg, path:a.path }));
+        const r2 = await api('appmeta', { serial: SERIAL, items });
+        if (r2 && r2.ok && r2.meta){
+          for (const a of S.apps){
+            const m = r2.meta[a.pkg];
+            if (!m) continue;
+            if (m.label && m.label !== a.label) a.label = m.label;
+            if (m.version && m.version !== a.version) a.version = m.version;
+          }
+          if ($('appPickMask') && !$('appPickMask').hidden) renderAppPicker();
+          if (S.tab === 'apps') renderApps();
+        }
+      } catch(e){}
+    }
+  } catch(e){
+    if ((!S.apps || !S.apps.length) && list) list.innerHTML = '<div class="adb-empty">读取应用列表失败</div>';
+  } finally {
+    appPickLoading = false;
+    if (refreshBtn) refreshBtn.disabled = false;
+  }
+}
+if ($('appDataPick')) $('appDataPick').addEventListener('click', openAppPicker);
+if ($('appPickX')) $('appPickX').addEventListener('click', closeAppPicker);
+if ($('appPickCancel')) $('appPickCancel').addEventListener('click', closeAppPicker);
+if ($('appPickMask')) $('appPickMask').addEventListener('mousedown', (e)=>{ if (e.target === $('appPickMask')) closeAppPicker(); });
+if ($('appPickRefresh')) $('appPickRefresh').addEventListener('click', ()=>loadAppPicker(true));
+if ($('appPickSearch')){
+  $('appPickSearch').addEventListener('input', ()=>{
+    const clr = $('appPickSearchClear');
+    if (clr) clr.hidden = !$('appPickSearch').value;
+    renderAppPicker();
+  });
+}
+if ($('appPickSearchClear')) $('appPickSearchClear').addEventListener('click', ()=>{
+  const inp = $('appPickSearch');
+  if (inp){ inp.value = ''; inp.focus(); }
+  $('appPickSearchClear').hidden = true;
+  renderAppPicker();
+});
+if ($('appPickList')) $('appPickList').addEventListener('click', (e)=>{
+  const row = e.target.closest('.app-pick-row');
+  if (!row) return;
+  const pkg = row.dataset.pkg || '';
+  const inp = $('appDataPkg');
+  if (inp){
+    inp.value = pkg;
+    try { inp.dispatchEvent(new Event('input', { bubbles:true })); } catch(err){}
+  }
+  closeAppPicker();
+  if (inp) try { inp.focus(); } catch(err){}
+});
+document.addEventListener('keydown', (e)=>{
+  if (e.key === 'Escape'){
+    const mask = $('appPickMask');
+    if (mask && !mask.hidden) closeAppPicker();
+  }
+});
+if ($('appDataBackup')) $('appDataBackup').addEventListener('click', async ()=>{
+  const pkg = ($('appDataPkg').value || '').trim();
+  if (!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(pkg)){ toast('请输入有效的应用包名', 'err'); $('appDataPkg').focus(); return; }
+  const dir = ($('backupDir').value || '').trim();
+  const r = await api('app_data_backup', { serial: SERIAL, pkg, dir: dir || undefined });
+  if (r.ok){ toast('应用数据备份已开始：' + pkg, 'ok'); startJobsTimer(); pollJobs(); }
+  else toast(r.error || '无法开始应用数据备份', 'err');
+});
+if ($('appDataRestore')) $('appDataRestore').addEventListener('click', async ()=>{
+  const pkg = ($('appDataPkg').value || '').trim();
+  if (!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(pkg)){ toast('请输入有效的应用包名', 'err'); $('appDataPkg').focus(); return; }
+  const pf = await fetch('/pickfile', { cache:'no-store' }).then((x)=>x.json()).catch(()=>({ok:0}));
+  if (!pf || !pf.ok || !pf.path) return;
+  if (!window.confirm('将把应用数据备份：\n' + pf.path + '\n恢复到应用 ' + pkg + '（/data/data/' + pkg + '）。\n\n此操作会覆盖该应用现有数据，建议先备份当前数据。是否继续？')) return;
+  const r = await api('app_data_restore', { serial: SERIAL, pkg, image: pf.path });
+  if (r.ok){ toast('应用数据恢复已开始：' + pkg, 'ok'); startJobsTimer(); pollJobs(); }
+  else toast(r.error || '无法开始应用数据恢复', 'err');
+});
+$('partBody').addEventListener('click', async (e)=>{
+  const rb = e.target.closest('[data-part-restore]');
+  if (rb && S.partData){
+    const p = (S.partData.partitions || [])[+rb.dataset.partRestore];
+    if (!p) return;
+    const pf = await fetch('/pickfile', { cache:'no-store' }).then((x)=>x.json()).catch(()=>({ok:0}));
+    if (!pf || !pf.ok || !pf.path) return;
+    if (!window.confirm('将把镜像：\n' + pf.path + '\n写入分区 ' + p.name + '（' + p.dev + '）。\n\n此操作会覆盖该分区，镜像不匹配可能导致设备无法启动，请确认电源充足且镜像匹配。是否继续？')) return;
+    const r = await api('restore_start', { serial: SERIAL, name: p.name, dev: p.dev, image: pf.path });
+    if (r.ok){ toast('还原任务已开始：' + p.name, 'ok'); startJobsTimer(); pollJobs(); }
+    else toast(r.error || '无法开始还原', 'err');
+    return;
+  }
   const btn = e.target.closest('[data-part]');
   if (!btn || !S.partData) return;
   const p = (S.partData.partitions || [])[+btn.dataset.part];
@@ -3117,7 +3628,23 @@ document.querySelectorAll('[data-reboot]').forEach((b)=>{
   });
 });
 
-const shellState = { term: null, fit: null, ws: null, opened: false, ro: null, retry: 0, timer: 0, manual: false };
+const shellState = { term: null, fit: null, ws: null, opened: false, ro: null, retry: 0, timer: 0, manual: false, syncPending: '' };
+function syncAdbShellInput(d){
+  if (typeof d !== 'string' || !d) return;
+  const st = shellState;
+  if (st.ws && st.ws.readyState === 1){
+    try { st.ws.send(JSON.stringify({ t:'in', d })); } catch(e){}
+    return;
+  }
+  st.syncPending = (st.syncPending || '') + d;
+  if (S.online) connectAdbShellInFrame();
+}
+function syncAdbShellNotifyParent(d){
+  try {
+    if (!d || !window.parent || window.parent === window) return;
+    if (typeof window.parent.__adbShellSyncInput === 'function') window.parent.__adbShellSyncInput(SERIAL, d);
+  } catch(e){}
+}
 function setShellState(txt, cls){
   const el = $('shellState');
   if (el){ el.textContent = txt; el.classList.toggle('adb-shell-on', cls === 'on'); }
@@ -3136,6 +3663,11 @@ function connectAdbShellInFrame(){
     setShellState('已连接', 'on');
     try { st.term.focus(); } catch(e){}
     requestAdbIme('en');
+    if (st.syncPending){
+      const pending = st.syncPending;
+      st.syncPending = '';
+      try { ws.send(JSON.stringify({ t:'in', d: pending })); } catch(e){}
+    }
   };
   ws.onmessage = (ev)=>{
     if (st.ws !== ws) return;
@@ -3177,7 +3709,10 @@ function initShellTab(){
     const fit = (typeof FitAddon !== 'undefined') ? new FitAddon.FitAddon() : null;
     if (fit) term.loadAddon(fit);
     term.open(host);
-    term.onData((d)=>{ if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.stringify({ t:'in', d })); });
+    term.onData((d)=>{
+      if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.stringify({ t:'in', d }));
+      syncAdbShellNotifyParent(d);
+    });
     try { term.onSelectionChange(()=>{ if (S.tab === 'shell') syncShellCopyFab(); }); } catch(e){}
     try {
       term.attachCustomKeyEventHandler((ev)=>{
@@ -3304,7 +3839,9 @@ function quickCmdsSave(list){
 function shellSend(cmd){
   const st = shellState;
   if (!st.ws || st.ws.readyState !== 1){ toast('Shell 未连接', 'err'); return false; }
-  st.ws.send(JSON.stringify({ t:'in', d: String(cmd) + '\r' }));
+  const payload = String(cmd) + '\r';
+  st.ws.send(JSON.stringify({ t:'in', d: payload }));
+  syncAdbShellNotifyParent(payload);
   return true;
 }
 function shellCopySelection(){
@@ -4252,7 +4789,53 @@ $('scStart').addEventListener('click', async ()=>{
   } else toast(r.error || '启动失败', 'err');
 });
 
+(function bindLogScrollKeys(){
+  const lw = $('logWrap');
+  if (!lw) return;
+  let hovered = false;
+  lw.addEventListener('pointerenter', ()=>{ hovered = true; });
+  lw.addEventListener('pointerleave', ()=>{ hovered = false; });
+  document.addEventListener('keydown', (e)=>{
+    if (e.key !== 'Home' && e.key !== 'End') return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input,textarea,select,[contenteditable],.ol-select-menu')) return;
+    const inside = !!(t && lw.contains(t));
+    if (!(hovered || inside)) return;
+    if (!lw.scrollHeight || lw.scrollHeight <= lw.clientHeight + 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    lw.scrollTop = e.key === 'Home' ? 0 : lw.scrollHeight;
+  }, true);
+})();
+if ($('logRefresh')) $('logRefresh').addEventListener('click', ()=>loadLogcat(true));
+if ($('logLevel')) $('logLevel').addEventListener('change', ()=>renderLogcat(true));
+if ($('logTag')) $('logTag').addEventListener('input', ()=>renderLogcat(true));
+if ($('logSearch')) $('logSearch').addEventListener('input', ()=>renderLogcat(true));
+if ($('logAuto')) $('logAuto').addEventListener('change', ()=>{ if ($('logAuto').checked && S.tab === 'logcat') loadLogcat(true); });
+if ($('logClear')) $('logClear').addEventListener('click', async ()=>{
+  const r = await api('logcat_clear', { serial: SERIAL });
+  S.logcat.items = [];
+  S.logcat.last = '';
+  S.logcat.lastTime = '';
+  S.logcat.renderedRows = [];
+  S.logcat.renderedKey = '';
+  renderLogcat();
+  if (r && r.ok) toast('已清空日志缓冲', 'ok');
+  else toast((r && (r.error || r.msg)) || '清空失败', 'err');
+});
+if ($('logSave')) $('logSave').addEventListener('click', async ()=>{
+  if (!S.logcat.items.length){ toast('暂无日志可保存'); return; }
+  const pf = await fetch('/pickfolder').then((x)=>x.json()).catch(()=>({ok:0}));
+  if (!pf || !pf.ok || !pf.path) return;
+  const text = S.logcat.items.map((x)=>x.raw).join('\r\n');
+  const r = await api('logcat_save', { serial: SERIAL, text, dir: pf.path });
+  if (r && r.ok) toast('已保存到 ' + r.path, 'ok');
+  else toast((r && r.error) || '保存失败', 'err');
+});
+
 document.querySelectorAll('select.adb-select').forEach((sel)=>{
+  if (sel.dataset.olEnhanced) return;
   sel.addEventListener('mousedown', (e)=>{ e.preventDefault(); });
   sel.addEventListener('click', (e)=>{
     e.preventDefault();
@@ -4289,6 +4872,364 @@ if (!S.parentSuspended){
   pollOnline();
 }
 setInterval(pollOnline, 4000);
+(function initAdbTools(){
+  if (!$('fwdRefresh')) return;
+  let fwdRules = [];
+  async function adbPickFile(init){
+    try {
+      const r = await fetch('/pickfile?init=' + encodeURIComponent(init || ''), {cache:'no-store'});
+      const j = await r.json();
+      return j.path || '';
+    } catch(e){ return ''; }
+  }
+  function fwdDir(){ return $('fwdDir') && $('fwdDir').value === 'reverse' ? 'reverse' : 'forward'; }
+  function renderFwdRules(rules, msg){
+    fwdRules = Array.isArray(rules) ? rules : [];
+    const dir = fwdDir();
+    $('fwdStatus').textContent = (msg || ((dir === 'forward' ? 'forward' : 'reverse') + ' 规则 ' + fwdRules.length + ' 条'));
+    if (!fwdRules.length){
+      $('fwdList').innerHTML = '<div class="adb-empty">暂无端口规则</div>';
+      return;
+    }
+    $('fwdList').innerHTML = fwdRules.map((x, i)=>`<div class="adb-tools-item"><span class="mono" title="${esc(String(x))}">${esc(String(x))}</span><button class="adb-btn small" type="button" data-fwd-del="${i}">删除</button></div>`).join('');
+  }
+  async function loadFwdRules(){
+    $('fwdStatus').textContent = '正在读取 ' + fwdDir() + ' 规则…';
+    const r = await api(fwdDir(), {serial:SERIAL, mode:'list'});
+    if (!r || !r.ok){
+      fwdRules = (r && Array.isArray(r.rules)) ? r.rules : [];
+      renderFwdRules(fwdRules);
+      $('fwdStatus').textContent = (r && r.error) || '读取失败';
+      return;
+    }
+    renderFwdRules(r.rules || []);
+  }
+  $('fwdDir').addEventListener('change', loadFwdRules);
+  $('fwdRefresh').addEventListener('click', loadFwdRules);
+  $('fwdAdd').addEventListener('click', async ()=>{
+    const lport = ($('fwdLocal').value || '').trim();
+    const rport = ($('fwdRemote').value || '').trim();
+    if (!lport || !rport){ toast('请填写本地端口和设备端口，例如 tcp:8080', 'err'); return; }
+    const dir = fwdDir();
+    $('fwdStatus').textContent = '正在添加 ' + dir + ' 规则…';
+    const r = await api(dir, {serial:SERIAL, mode:'add', lport, rport});
+    if (r && r.ok){
+      renderFwdRules(r.rules || [], '已添加 ' + dir + '：' + lport + ' → ' + rport);
+      toast('端口转发已添加', 'ok');
+    } else {
+      if (r && Array.isArray(r.rules)) fwdRules = r.rules;
+      $('fwdStatus').textContent = (r && r.error) || '添加失败';
+      toast((r && r.error) || '添加失败', 'err');
+    }
+  });
+  $('fwdClear').addEventListener('click', async ()=>{
+    if (!fwdRules.length){ toast('当前没有可清空的规则', 'err'); return; }
+    const ok = await confirmDlg('清空端口转发', '确定清空当前 ' + fwdDir() + ' 的全部规则？', '清空', true);
+    if (!ok) return;
+    const r = await api(fwdDir(), {serial:SERIAL, mode:'remove_all'});
+    if (r && r.ok){
+      renderFwdRules(r.rules || [], '已清空 ' + fwdDir() + ' 规则');
+      toast('已清空端口转发规则', 'ok');
+    } else {
+      $('fwdStatus').textContent = (r && r.error) || '清空失败';
+      toast((r && r.error) || '清空失败', 'err');
+    }
+  });
+  $('fwdList').addEventListener('click', async (e)=>{
+    const btn = e.target.closest('[data-fwd-del]');
+    if (!btn) return;
+    const idx = parseInt(btn.dataset.fwdDel, 10);
+    const rule = fwdRules[idx];
+    if (!rule) return;
+    const toks = String(rule).trim().split(/\s+/);
+    const spec = toks[1] || String(rule).trim();
+    const r = await api(fwdDir(), {serial:SERIAL, mode:'remove', spec});
+    if (r && r.ok){
+      renderFwdRules(r.rules || [], '已移除规则 ' + spec);
+      toast('已移除 ' + spec, 'ok');
+    } else {
+      $('fwdStatus').textContent = (r && r.error) || '移除失败';
+      toast((r && r.error) || '移除失败', 'err');
+    }
+  });
+
+  function updateFbHints(){
+    const op = $('fbOp').value;
+    const a1 = $('fbArg1'), a2 = $('fbArg2');
+    const need1 = ['flash','getvar','oem','set-active'].includes(op);
+    a1.disabled = !need1;
+    a2.disabled = op !== 'flash';
+    $('fbBrowse').disabled = op !== 'flash';
+    if (op === 'flash'){ a1.placeholder = '分区名，如 boot'; a2.placeholder = '镜像文件路径'; }
+    else if (op === 'getvar'){ a1.placeholder = '变量名，留空读取全部'; a2.placeholder = '仅 flash 使用'; }
+    else if (op === 'oem'){ a1.placeholder = 'OEM 子命令，如 edl'; a2.placeholder = '仅 flash 使用'; }
+    else if (op === 'set-active'){ a1.placeholder = '槽位 a / b'; a2.placeholder = '仅 flash 使用'; }
+    else { a1.placeholder = '分区 / 变量 / 槽位 / OEM 参数'; a2.placeholder = '镜像文件路径（flash 使用）'; }
+  }
+  $('fbOp').addEventListener('change', updateFbHints);
+  updateFbHints();
+  $('fbBrowse').addEventListener('click', async ()=>{
+    const p = await adbPickFile($('fbArg2').value || '');
+    if (p) $('fbArg2').value = p;
+  });
+  function renderFbDevices(items){
+    const list = $('edlList');
+    if (!items || !items.length){ list.hidden = true; list.innerHTML = ''; return; }
+    list.hidden = false;
+    list.innerHTML = items.map(x=>{
+      const serial = String(x.serial || '');
+      const desc = [x.state, x.desc].filter(Boolean).join(' · ');
+      return `<div class="adb-tools-item"><span class="mono">${esc(serial)}</span><span class="adb-sub">${esc(desc)}</span><button class="adb-btn small" type="button" data-fb-use="${esc(serial)}">使用</button></div>`;
+    }).join('');
+  }
+  $('edlList').addEventListener('click', (e)=>{
+    const btn = e.target.closest('[data-fb-use]');
+    if (!btn) return;
+    $('fbSerial').value = btn.dataset.fbUse || '';
+    toast('已填入序列号：' + btn.dataset.fbUse, 'ok');
+  });
+  async function loadFastbootDevices(){
+    const r = await api('fastboot', {op:'devices', exe:($('fbExe').value || '').trim()});
+    if (r && r.ok){
+      const items = Array.isArray(r.items) ? r.items : [];
+      $('fbStatus').textContent = 'fastboot devices · ' + items.length + ' 台设备' + (r.exe ? ' · ' + r.exe : '');
+      renderFbDevices(items);
+      $('fbOut').hidden = true;
+    } else {
+      $('fbStatus').textContent = (r && r.error) || '查询失败';
+      toast((r && r.error) || '查询失败', 'err');
+    }
+  }
+  $('fbRun').addEventListener('click', async ()=>{
+    const op = $('fbOp').value;
+    if (op === 'devices'){ loadFastbootDevices(); return; }
+    if (op === 'flash' && !($('fbArg2').value || '').trim()){
+      toast('请选择要刷写的镜像文件', 'err');
+      $('fbArg2').focus();
+      return;
+    }
+    const payload = {
+      op,
+      serial: ($('fbSerial').value || '').trim() || SERIAL,
+      exe: ($('fbExe').value || '').trim()
+    };
+    const a1 = ($('fbArg1').value || '').trim();
+    const a2 = ($('fbArg2').value || '').trim();
+    if (op === 'flash'){ payload.partition = a1; payload.image = a2; }
+    else if (op === 'getvar'){ payload.var = a1; }
+    else if (op === 'oem'){ payload.arg = a1; }
+    else if (op === 'set-active'){ payload.slot = a1; }
+    if (['reboot','reboot-bootloader','continue','oem-edl','unlock','flash','oem','set-active'].includes(op) && !payload.serial){
+      toast('缺少设备序列号', 'err');
+      $('fbSerial').focus();
+      return;
+    }
+    $('fbStatus').textContent = '正在执行 fastboot ' + op + '…';
+    $('fbRun').disabled = true;
+    const r = await api('fastboot', payload);
+    $('fbRun').disabled = false;
+    const out = $('fbOut');
+    if (r && r.ok){
+      $('fbStatus').textContent = 'fastboot ' + op + ' 执行成功' + (r.exe ? ' · ' + r.exe : '');
+      const text = (r.msg || '执行成功').trim();
+      out.hidden = !text;
+      out.textContent = text;
+      toast('fastboot 执行成功', 'ok');
+    } else {
+      $('fbStatus').textContent = 'fastboot ' + op + ' 失败';
+      const text = ((r && (r.error || r.msg)) || '执行失败').trim();
+      out.hidden = !text;
+      out.textContent = text;
+      toast('fastboot 执行失败', 'err');
+    }
+  });
+  $('edlScan').addEventListener('click', async ()=>{
+    $('fbStatus').textContent = '正在扫描 EDL / 串口 / ADB 启动模式…';
+    const r = await api('edl_scan', {});
+    if (!r || !r.ok){
+      $('fbStatus').textContent = (r && r.error) || '扫描失败';
+      toast((r && r.error) || '扫描失败', 'err');
+      return;
+    }
+    const edl = Array.isArray(r.edl) ? r.edl : [];
+    const boot = Array.isArray(r.adb_boot) ? r.adb_boot : [];
+    const ports = Array.isArray(r.serial_ports) ? r.serial_ports : [];
+    const list = $('edlList');
+    const rows = [];
+    rows.push(`<div class="adb-tools-item"><span class="adb-sub">fastboot</span><span class="mono">${r.fastboot_available ? esc(r.fastboot_exe || '可用') : '未找到 fastboot.exe'}</span></div>`);
+    edl.forEach(x=>{
+      const meta = [x.product, x.vid && x.pid ? (x.vid + ':' + x.pid) : ''].filter(Boolean).join(' · ');
+      rows.push(`<div class="adb-tools-item"><span class="adb-chip ok">EDL</span><span class="mono">${esc(x.port || '')}</span><span class="adb-sub">${esc(meta || 'Qualcomm 9008')}</span></div>`);
+    });
+    boot.forEach(x=>{
+      const serial = String(x.serial || '');
+      rows.push(`<div class="adb-tools-item"><span class="adb-chip warn">${esc(x.state || '')}</span><span class="mono">${esc(serial)}</span><span class="adb-sub">${esc(x.desc || '')}</span><button class="adb-btn small" type="button" data-fb-use="${esc(serial)}">使用</button></div>`);
+    });
+    if (!edl.length && !boot.length) rows.push('<div class="adb-empty">未发现 EDL 9008 串口或 bootloader / recovery / sideload 设备</div>');
+    list.hidden = false;
+    list.innerHTML = rows.join('');
+    $('fbStatus').textContent = '串口 ' + ports.length + ' 个 · EDL ' + edl.length + ' 个 · 启动模式设备 ' + boot.length + ' 个';
+  });
+
+  function escAttr(v){ return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function apkChip(text, cls){ return `<span class="adb-chip ${cls || ''}">${esc(String(text))}</span>`; }
+  function renderApkResult(r){
+    const box = $('apkResult');
+    if (!r || !r.ok){
+      box.innerHTML = r && r.error ? `<div class="adb-empty">${esc(r.error)}</div>` : '';
+      return;
+    }
+    const sig = r.signature || {};
+    const dex = r.dex || {};
+    const res = r.resources || {};
+    const counts = r.component_counts || {};
+    const perms = Array.isArray(r.permissions) ? r.permissions : [];
+    const feats = Array.isArray(r.features) ? r.features : [];
+    const abis = Array.isArray(r.abis) ? r.abis : [];
+    const natives = Array.isArray(r.native_libs) ? r.native_libs : [];
+    const comps = Array.isArray(r.components) ? r.components : [];
+    const launchers = Array.isArray(r.launcher) ? r.launcher : [];
+    const badges = [];
+    badges.push(sig.signed ? apkChip('已签名' + (sig.scheme ? ' · ' + sig.scheme : ''), 'ok') : apkChip('未签名', 'bad'));
+    badges.push(r.debuggable ? apkChip('debuggable', 'warn') : apkChip('不可调试', 'ok'));
+    badges.push(r.uses_cleartext_traffic ? apkChip('允许明文流量', 'warn') : apkChip('禁止明文流量', 'ok'));
+    if (r.allow_backup) badges.push(apkChip('允许备份', 'warn'));
+    badges.push(apkChip('v1 ' + (sig.v1 ? '✓' : '✗')));
+    badges.push(apkChip('v2 ' + (sig.v2 ? '✓' : '✗')));
+    badges.push(apkChip('v3 ' + (sig.v3 ? '✓' : '✗')));
+    const kv = [];
+    const addKv = (k, v)=>{ if (v !== undefined && v !== null && v !== '') kv.push(`<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`); };
+    addKv('文件', r.file_name || r.path);
+    addKv('大小', fmtBytesApk(r.size) + (r.uncompressed_size ? '（解压 ' + fmtBytesApk(r.uncompressed_size) + '）' : ''));
+    addKv('包名', r.package);
+    addKv('应用名', r.label);
+    const verText = r.version_name && r.version_code ? (r.version_name + ' (' + r.version_code + ')') : (r.version_name || (r.version_code ? String(r.version_code) : ''));
+    addKv('版本', verText);
+    addKv('SDK', [r.min_sdk ? 'min ' + r.min_sdk : '', r.target_sdk ? 'target ' + r.target_sdk : '', r.compile_sdk ? 'compile ' + r.compile_sdk : ''].filter(Boolean).join(' · '));
+    addKv('架构', abis.length ? abis.join(' · ') : '无 native 库');
+    addKv('DEX', (dex.count || 0) + ' 个 · 类 ' + (dex.classes || 0) + ' · 方法 ' + (dex.methods || 0) + ' · 字符串 ' + (dex.strings || 0));
+    addKv('组件', 'Activity ' + (counts.activities || 0) + ' · Service ' + (counts.services || 0) + ' · Receiver ' + (counts.receivers || 0) + ' · Provider ' + (counts.providers || 0) + ' · 导出 ' + (counts.exported || 0));
+    addKv('启动入口', launchers.length ? launchers.join('\n') : '');
+    addKv('权限', perms.length + ' / ' + (r.permission_count || perms.length) + ' 项');
+    addKv('Feature', feats.length + ' / ' + (r.feature_count || feats.length) + ' 项');
+    addKv('Native 库', natives.length ? natives.length + ' 个' : '');
+    addKv('资源', res.has_resources ? fmtBytesApk(res.size || 0) : '无 resources.arsc');
+    const sections = [];
+    if (perms.length){
+      sections.push(`<div class="adb-apk-sec"><h4>权限列表（${perms.length}${r.permission_count && r.permission_count > perms.length ? ' / 共 ' + r.permission_count : ''}）</h4><div class="adb-apk-list"><div class="mono">${perms.map(esc).join('<br>')}</div></div></div>`);
+    }
+    if (feats.length){
+      sections.push(`<div class="adb-apk-sec"><h4>Feature（${feats.length}${r.feature_count && r.feature_count > feats.length ? ' / 共 ' + r.feature_count : ''}）</h4><div class="adb-apk-list"><div class="mono">${feats.map(esc).join('<br>')}</div></div></div>`);
+    }
+    if (comps.length){
+      const rows = comps.map(c=>{
+        const flags = [];
+        if (c.launcher) flags.push('LAUNCHER');
+        if (c.exported) flags.push('exported');
+        return `<div class="mono">${esc((c.kind || '') + '  ' + (c.name || '') + (flags.length ? '  [' + flags.join(', ') + ']' : ''))}${c.permission ? '  · ' + esc(c.permission) : ''}</div>`;
+      }).join('');
+      sections.push(`<div class="adb-apk-sec"><h4>组件列表（显示 ${comps.length} 个）</h4><div class="adb-apk-list">${rows}</div></div>`);
+    }
+    if (natives.length){
+      sections.push(`<div class="adb-apk-sec"><h4>Native 库（${natives.length} 个）</h4><div class="adb-apk-list"><div class="mono">${natives.map(esc).join('<br>')}</div></div></div>`);
+    }
+    if (sig.v1_files && sig.v1_files.length){
+      sections.push(`<div class="adb-apk-sec"><h4>v1 签名文件</h4><div class="adb-apk-list"><div class="mono">${sig.v1_files.map(esc).join('<br>')}</div></div></div>`);
+    }
+    box.innerHTML = `<div class="adb-chips">${badges.join('')}</div><dl class="adb-kv">${kv.join('')}</dl>${sections.join('')}`;
+  }
+  function fmtBytesApk(n){
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  $('apkPick').addEventListener('click', async ()=>{
+    const p = await adbPickFile($('apkPath').value || '');
+    if (p){ $('apkPath').value = p; $('apkRun').click(); }
+  });
+  $('apkClear').addEventListener('click', ()=>{
+    $('apkPath').value = '';
+    $('apkStatus').textContent = '—';
+    $('apkResult').innerHTML = '';
+  });
+  $('apkRun').addEventListener('click', async ()=>{
+    const path = ($('apkPath').value || '').trim();
+    if (!path){ toast('请选择本地 APK 文件', 'err'); $('apkPath').focus(); return; }
+    $('apkStatus').textContent = '正在解析 APK…';
+    $('apkRun').disabled = true;
+    const r = await api('apk_analyze', {path});
+    $('apkRun').disabled = false;
+    if (!r || !r.ok){
+      $('apkStatus').textContent = (r && r.error) || '解析失败';
+      renderApkResult(r);
+      toast((r && r.error) || '解析失败', 'err');
+      return;
+    }
+    $('apkStatus').textContent = '解析完成 · ' + (r.package || r.file_name || '');
+    renderApkResult(r);
+    toast('APK 解析完成', 'ok');
+  });
+  $('apkSignPick').addEventListener('click', async ()=>{
+    const p = await adbPickFile($('apkSignPath').value || '');
+    if (p){ $('apkSignPath').value = p; $('apkSignOut').value = ''; }
+  });
+  $('apkSignKsPick').addEventListener('click', async ()=>{
+    const p = await adbPickFile($('apkSignKs').value || '');
+    if (p) $('apkSignKs').value = p;
+  });
+  $('apkSignKeygen').addEventListener('click', async ()=>{
+    const storePass = ($('apkSignPass').value || '').trim();
+    if (storePass.length < 6){ toast('密钥库密码至少 6 位', 'err'); $('apkSignPass').focus(); return; }
+    const ks = ($('apkSignKs').value || '').trim();
+    $('apkSignStatus').textContent = '正在生成密钥库…';
+    const r = await api('apk_keygen', {
+      keystore: ks || undefined,
+      alias: ($('apkSignAlias').value || '').trim() || 'onlylink',
+      store_pass: storePass,
+      key_pass: ($('apkSignKeyPass').value || '').trim() || storePass
+    });
+    if (r && r.ok){
+      $('apkSignKs').value = r.path || '';
+      $('apkSignStatus').textContent = '密钥库已生成：' + (r.path || '');
+      toast('密钥库已生成', 'ok');
+    } else {
+      $('apkSignStatus').textContent = (r && r.error) || '生成密钥失败';
+      toast((r && r.error) || '生成密钥失败', 'err');
+    }
+  });
+  $('apkSignRun').addEventListener('click', async ()=>{
+    const path = ($('apkSignPath').value || '').trim();
+    const ks = ($('apkSignKs').value || '').trim();
+    const pass = ($('apkSignPass').value || '').trim();
+    if (!path){ toast('请选择待签名 APK', 'err'); $('apkSignPath').focus(); return; }
+    if (!ks){ toast('请选择或生成密钥库', 'err'); $('apkSignKs').focus(); return; }
+    if (!pass){ toast('请输入密钥库密码', 'err'); $('apkSignPass').focus(); return; }
+    $('apkSignStatus').textContent = '正在签名 APK…';
+    $('apkSignRun').disabled = true;
+    const r = await api('apk_sign', {
+      path,
+      out: ($('apkSignOut').value || '').trim() || undefined,
+      ks,
+      ks_alias: ($('apkSignAlias').value || '').trim() || 'onlylink',
+      ks_pass: pass,
+      key_pass: ($('apkSignKeyPass').value || '').trim() || pass,
+      tool: ($('apkSignTool').value || '').trim() || undefined
+    });
+    $('apkSignRun').disabled = false;
+    if (r && r.ok){
+      $('apkSignOut').value = r.path || '';
+      $('apkSignStatus').textContent = '签名完成：' + (r.path || '');
+      toast('APK 签名完成', 'ok');
+    } else {
+      $('apkSignStatus').textContent = (r && r.error) || '签名失败';
+      toast((r && r.error) || '签名失败', 'err');
+    }
+  });
+  loadFwdRules();
+})();
+
 document.body.classList.add('remote-tab');
 enterRemote();
 postParent({ type:'adb-tab', serial:SERIAL, tab:S.tab || 'remote' });

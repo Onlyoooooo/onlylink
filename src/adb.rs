@@ -32,8 +32,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, FindWindowW, GetClientRect, GetCursorPos, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
     WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
     WS_THICKFRAME, WS_VISIBLE,
 };
@@ -137,6 +137,7 @@ const EMBED: &[(&str, &[u8])] = &[
     ("AdbWinUsbApi.dll", include_bytes!("../vendor-tools/AdbWinUsbApi.dll")),
     ("scrcpy.exe", include_bytes!("../vendor-tools/scrcpy.exe")),
     ("SDL3.dll", include_bytes!("../vendor-tools/SDL3.dll")),
+    ("SDL3_orig.dll", include_bytes!("../vendor-tools/SDL3_orig.dll")),
     ("avcodec-63.dll", include_bytes!("../vendor-tools/avcodec-63.dll")),
     ("avformat-63.dll", include_bytes!("../vendor-tools/avformat-63.dll")),
     ("avutil-61.dll", include_bytes!("../vendor-tools/avutil-61.dll")),
@@ -249,6 +250,122 @@ fn adb_raw(serial: &str, args: &[&str], timeout_ms: u64) -> Result<(i32, Vec<u8>
 fn adb_text(serial: &str, args: &[&str], timeout_ms: u64) -> Result<(i32, String, String), String> {
     let (c, o, e) = adb_raw(serial, args, timeout_ms)?;
     Ok((c, out_text(&o), out_text(&e)))
+}
+
+#[derive(Clone)]
+struct InstallJob {
+    token: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+static INSTALL_JOBS: OnceLock<Mutex<HashMap<String, InstallJob>>> = OnceLock::new();
+static INSTALL_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct InstallJobGuard {
+    serial: String,
+    token: u64,
+}
+
+impl Drop for InstallJobGuard {
+    fn drop(&mut self) {
+        if let Some(map) = INSTALL_JOBS.get() {
+            if let Ok(mut m) = map.lock() {
+                let remove = m.get(&self.serial).map(|j| j.token == self.token).unwrap_or(false);
+                if remove {
+                    m.remove(&self.serial);
+                }
+            }
+        }
+    }
+}
+
+fn install_job_begin(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
+    let map = INSTALL_JOBS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut m = map.lock().map_err(|_| "安装任务状态获取失败".to_string())?;
+    if let Some(j) = m.get(serial) {
+        if !j.cancel.load(Ordering::SeqCst) {
+            return Err("该设备正在安装其他 APK，请先点击「取消安装」或等待完成".into());
+        }
+    }
+    let token = INSTALL_JOB_SEQ.fetch_add(1, Ordering::SeqCst);
+    let cancel = Arc::new(AtomicBool::new(false));
+    m.insert(serial.to_string(), InstallJob { token, cancel: cancel.clone() });
+    Ok((token, cancel))
+}
+
+fn install_job_cancel(serial: &str) -> bool {
+    let Some(map) = INSTALL_JOBS.get() else { return false; };
+    let Ok(m) = map.lock() else { return false; };
+    if let Some(j) = m.get(serial) {
+        j.cancel.store(true, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+fn adb_install_apk(serial: &str, path: &str, timeout_ms: u64) -> Result<(i32, String, String), String> {
+    let exe = adb_exe();
+    let (token, cancel) = install_job_begin(serial)?;
+    let _guard = InstallJobGuard { serial: serial.to_string(), token };
+    let full: Vec<&str> = vec!["-s", serial, "install", "-r", path];
+    let mut cmd = Command::new(&exe);
+    cmd.args(&full);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 {}：{}", exe.display(), e))?;
+    job_assign_child(&child);
+    let mut so = child.stdout.take().ok_or("stdout unavailable")?;
+    let mut se = child.stderr.take().ok_or("stderr unavailable")?;
+    let t1 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let t0 = Instant::now();
+    let mut code = -1;
+    let mut cancelled = false;
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                code = st.code().unwrap_or(-1);
+                break;
+            }
+            Ok(None) => {
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    cancelled = true;
+                    break;
+                }
+                if t0.elapsed().as_millis() as u64 >= timeout_ms {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("安装进程异常：{}", e));
+            }
+        }
+    }
+    let out = t1.join().unwrap_or_default();
+    let err = t2.join().unwrap_or_default();
+    if cancelled {
+        return Err("已取消安装".into());
+    }
+    if timed_out {
+        return Err("安装超时，已自动终止。请检查设备是否弹出安装确认框、存储空间是否充足或 APK 是否兼容".into());
+    }
+    Ok((code, out_text(&out), out_text(&err)))
 }
 
 fn sh_out(serial: &str, script: &str) -> String {
@@ -1106,6 +1223,23 @@ fn clean_gpu_name(raw: &str) -> String {
     s
 }
 
+fn storage_life_label(v: u32) -> &'static str {
+    match v {
+        1 => "0%–10%",
+        2 => "10%–20%",
+        3 => "20%–30%",
+        4 => "30%–40%",
+        5 => "40%–50%",
+        6 => "50%–60%",
+        7 => "60%–70%",
+        8 => "70%–80%",
+        9 => "80%–90%",
+        10 => "90%–100%",
+        11 => "已超出寿命",
+        _ => "未知",
+    }
+}
+
 fn info(serial: &str) -> Value {
     const SCRIPT: &str = r#"echo @PROPS
 getprop
@@ -1128,6 +1262,49 @@ cat /sys/kernel/gpu/gpu_model 2>/dev/null
 cat /proc/gpuinfo 2>/dev/null
 echo @EMMC
 for d in /sys/block/mmcblk0 /sys/block/mmcblk1; do if [ -d $d ]; then nm=; mf=; oem=; cid=; dt=; lt=; pe=; fw=; sz=; read nm < $d/device/name 2>/dev/null; read mf < $d/device/manfid 2>/dev/null; read oem < $d/device/oemid 2>/dev/null; read cid < $d/device/cid 2>/dev/null; read dt < $d/device/date 2>/dev/null; read lt < $d/device/life_time 2>/dev/null; read pe < $d/device/pre_eol_info 2>/dev/null; read fw < $d/device/fwrev 2>/dev/null; read sz < $d/size 2>/dev/null; echo "$d|$nm|$mf|$oem|$cid|$dt|$lt|$pe|$fw|$sz"; fi; done
+echo @UFS
+for hd in /sys/devices/platform/soc/*ufs/health_descriptor /sys/devices/platform/soc@0/*ufs/health_descriptor /sys/devices/platform/*ufs/health_descriptor /sys/devices/platform/*.ufshc/health_descriptor /sys/class/scsi_host/host*/device/health_descriptor /sys/class/scsi_host/host*/health_descriptor; do
+  [ -d "$hd" ] || continue
+  host=${hd%/health_descriptor}
+  eol=$(cat "$hd/eol_info" 2>/dev/null)
+  [ -z "$eol" ] && eol=$(cat "$hd/pre_eol_info" 2>/dev/null)
+  a=$(cat "$hd/life_time_estimation_a" 2>/dev/null)
+  b=$(cat "$hd/life_time_estimation_b" 2>/dev/null)
+  dk=; nm=; mf=; rv=; sn=; sz=
+  for blk in /sys/block/sd*; do
+    [ -d "$blk" ] || continue
+    dk=${blk##*/}
+    nm=$(cat "$blk/device/model" 2>/dev/null)
+    mf=$(cat "$blk/device/vendor" 2>/dev/null)
+    rv=$(cat "$blk/device/rev" 2>/dev/null)
+    sn=$(cat "$blk/device/wwid" 2>/dev/null)
+    sz=$(cat "$blk/size" 2>/dev/null)
+    break
+  done
+  echo "UFS|$host|$dk|$nm|$mf|$rv|$sn|$sz|$eol|$a|$b"
+done
+for sh in /sys/class/scsi_host/host*; do
+  [ -d "$sh" ] || continue
+  pn=$(cat "$sh/proc_name" 2>/dev/null)
+  case "$pn" in
+    *ufs*)
+      dk=; nm=; mf=; rv=; sn=; sz=
+      for blk in /sys/block/sd*; do
+        [ -d "$blk" ] || continue
+        dk=${blk##*/}
+        nm=$(cat "$blk/device/model" 2>/dev/null)
+        mf=$(cat "$blk/device/vendor" 2>/dev/null)
+        rv=$(cat "$blk/device/rev" 2>/dev/null)
+        sn=$(cat "$blk/device/wwid" 2>/dev/null)
+        sz=$(cat "$blk/size" 2>/dev/null)
+        break
+      done
+      echo "UFSHOST|$sh|$pn|$dk|$nm|$mf|$rv|$sn|$sz"
+      ;;
+  esac
+done
+echo @UPTIME
+cat /proc/uptime 2>/dev/null
 echo @ROOT
 which su 2>/dev/null
 su 0 id 2>&1 | head -1
@@ -1378,6 +1555,93 @@ echo @END"#;
             "health": health
         }));
     }
+    let parse_hex_u32 = |s: &str| -> Option<u32> {
+        let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+        if t.is_empty() { None } else { u32::from_str_radix(t, 16).ok() }
+    };
+    let mut ufs_seen: Vec<String> = Vec::new();
+    let mut push_ufs = |emmc_list: &mut Vec<Value>, host: &str, disk: &str, model: &str, vendor: &str, rev: &str, serial: &str, size_sec: u64, eol_raw: &str, a_raw: &str, b_raw: &str| {
+        let eol_v = parse_hex_u32(eol_raw).unwrap_or(0);
+        let eol = match eol_v { 1 => "01", 2 => "02", 3 => "03", _ => "" }.to_string();
+        let a_v = parse_hex_u32(a_raw).unwrap_or(0);
+        let b_v = parse_hex_u32(b_raw).unwrap_or(0);
+        let a_ok = a_v > 0 && a_v <= 11;
+        let b_ok = b_v > 0 && b_v <= 11;
+        let vals: Vec<u32> = [if a_ok { Some(a_v) } else { None }, if b_ok { Some(b_v) } else { None }].into_iter().flatten().collect();
+        let max_life = vals.iter().copied().max().unwrap_or(0);
+        let life_raw = if a_ok && b_ok { format!("0x{:02x} 0x{:02x}", a_v, b_v) } else if a_ok { format!("0x{:02x}", a_v) } else if b_ok { format!("0x{:02x}", b_v) } else { String::new() };
+        let mut life_parts: Vec<String> = Vec::new();
+        if a_ok { life_parts.push(format!("A {}", storage_life_label(a_v))); }
+        if b_ok { life_parts.push(format!("B {}", storage_life_label(b_v))); }
+        let life_desc = if life_parts.is_empty() { "未知".to_string() } else { life_parts.join(" / ") };
+        let (pre_label, health) = match eol.as_str() {
+            "01" => ("正常", if max_life > 0 && max_life <= 6 { "良好" } else if max_life > 0 && max_life <= 8 { "注意" } else if max_life > 8 { "告警" } else { "未知" }),
+            "02" => ("警告（寿命已达 80%）", "告警"),
+            "03" => ("紧急（寿命已达 90%）", "告警"),
+            _ => ("未提供 / 未知", if max_life > 0 && max_life <= 6 { "良好" } else if max_life > 0 && max_life <= 8 { "注意" } else if max_life > 8 { "告警" } else { "未知" }),
+        };
+        let disk_val = if disk.is_empty() { host } else { disk };
+        let name_val = if model.is_empty() { "UFS" } else { model };
+        let key = format!("{}|{}|{}|{}", disk_val, name_val, life_raw, eol);
+        if ufs_seen.contains(&key) { return; }
+        ufs_seen.push(key);
+        emmc_list.push(json!({
+            "bus": "ufs",
+            "disk": disk_val,
+            "host": host,
+            "name": name_val,
+            "manfid": vendor,
+            "oemid": "",
+            "cid": serial,
+            "date": "",
+            "life_raw": life_raw,
+            "life_desc": life_desc,
+            "pre_eol": eol,
+            "pre_eol_label": pre_label,
+            "fwrev": rev,
+            "size": size_sec * 512,
+            "health": health
+        }));
+    };
+    for l in get("UFS") {
+        let parts: Vec<&str> = l.split('|').collect();
+        if parts.len() < 11 { continue; }
+        let size_sec: u64 = parts[7].trim().parse().unwrap_or(0);
+        push_ufs(&mut emmc_list, parts[1].trim(), parts[2].trim(), parts[3].trim(), parts[4].trim(), parts[5].trim(), parts[6].trim(), size_sec, parts[8].trim(), parts[9].trim(), parts[10].trim());
+    }
+    if !emmc_list.iter().any(|x| x["bus"].as_str() == Some("ufs")) {
+        for l in get("UFSHOST") {
+            let parts: Vec<&str> = l.split('|').collect();
+            if parts.len() < 9 { continue; }
+            let size_sec: u64 = parts[8].trim().parse().unwrap_or(0);
+            let host = parts[1].trim();
+            let proc_name = parts[2].trim();
+            let disk = parts[3].trim();
+            let disk_val = if disk.is_empty() { host } else { disk };
+            let model = parts[4].trim();
+            let name_val = if model.is_empty() { "UFS" } else { model };
+            let key = format!("{}|{}|host", disk_val, name_val);
+            if ufs_seen.contains(&key) { continue; }
+            ufs_seen.push(key);
+            emmc_list.push(json!({
+                "bus": "ufs",
+                "disk": disk_val,
+                "host": host,
+                "name": name_val,
+                "manfid": parts[5].trim(),
+                "oemid": proc_name,
+                "cid": parts[7].trim(),
+                "date": "",
+                "life_raw": "",
+                "life_desc": "未知（内核未暴露 UFS 健康节点）",
+                "pre_eol": "",
+                "pre_eol_label": "未读取到",
+                "fwrev": parts[6].trim(),
+                "size": size_sec * 512,
+                "health": "未知"
+            }));
+        }
+    }
     let root_lines = get("ROOT");
     let su_line = root_lines.iter().map(|x| x.trim()).find(|x| !x.is_empty()).unwrap_or("").to_string();
     let id_line = root_lines.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).nth(1).unwrap_or("").to_string();
@@ -1514,6 +1778,12 @@ echo @END"#;
     let hw_for_soc = if pv(11).is_empty() { boot_hw.clone() } else { pv(11) };
     let soc_extra = format!("{} {} {}", pv(24), pv(25), pv(3));
     let (soc_vendor_name, soc_name) = friendly_soc_fields(&soc_model, &soc_manufacturer, &pv(10), &hw_for_soc, &chipname, &cpu_model, &soc_extra);
+    let uptime = get("UPTIME")
+        .iter()
+        .find_map(|l| l.split_whitespace().next())
+        .and_then(|x| x.parse::<f64>().ok())
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .map(|x| x.floor() as u64);
     json!({
         "ok": true,
         "model": pv(0),
@@ -1537,6 +1807,7 @@ echo @END"#;
         "security_patch": pv(16),
         "debuggable": pv(17) == "1",
         "kernel": pv(19),
+        "uptime": uptime,
         "cpu_model": cpu_model,
         "cpu_cores": cores,
         "cpu_usage": (cpu_usage * 10.0).round() / 10.0,
@@ -2203,16 +2474,23 @@ fn app_action(p: &Value) -> Value {
     match action.as_str() {
         "install" => {
             let path = s(p, "path");
+            if serial.trim().is_empty() {
+                return json!({"ok":false, "error":"设备未连接"});
+            }
             if path.is_empty() {
                 return json!({"ok":false, "error":"未选择 APK 文件"});
             }
-            match adb_text(&serial, &["install", "-r", &path], 300000) {
+            match adb_install_apk(&serial, &path, 180000) {
                 Ok((_, o, e)) => {
                     let all = format!("{}{}", o, e);
                     json!({"ok": all.contains("Success"), "msg": all.trim(), "error": if all.contains("Success") { String::new() } else { all.trim().to_string() }})
                 }
                 Err(e) => json!({"ok":false, "error":e}),
             }
+        }
+        "install_cancel" => {
+            let canceled = install_job_cancel(&serial);
+            json!({"ok":true, "canceled":canceled, "msg": if canceled { "已取消安装" } else { "没有正在进行的安装任务" }})
         }
         "uninstall" => {
             if pkg.is_empty() {
@@ -3130,6 +3408,391 @@ fn start_backup(p: &Value) -> Value {
     json!({"ok":true, "id": id, "path": job.path, "name": job.name, "total": total})
 }
 
+fn start_restore(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    let name = s(p, "name");
+    let mut dev = s(p, "dev");
+    let image = s(p, "image");
+    if serial.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少设备序列号"});
+    }
+    if image.trim().is_empty() {
+        return json!({"ok":false, "error":"请选择要写入的镜像文件"});
+    }
+    let meta = match std::fs::metadata(&image) {
+        Ok(m) if m.is_file() => m,
+        _ => return json!({"ok":false, "error": format!("镜像文件不存在：{}", image)}),
+    };
+    let total = meta.len();
+    if total == 0 {
+        return json!({"ok":false, "error":"镜像文件为空"});
+    }
+    if dev.is_empty() {
+        dev = "/dev/block/mmcblk0".into();
+    }
+    if !dev.starts_with("/dev/block/") || dev.contains("..") || dev.contains(char::is_whitespace) {
+        return json!({"ok":false, "error":"非法设备路径"});
+    }
+    let mode = root_mode(&serial);
+    if mode.is_empty() {
+        return json!({"ok":false, "error":"设备未 Root，无法写入分区镜像"});
+    }
+    let inner = format!("dd of={} bs=1048576 2>/dev/null", dev);
+    let cmd_str = if mode == "su0" {
+        format!("su 0 sh -c {}", q(&inner))
+    } else {
+        format!("su -c {}", q(&inner))
+    };
+    let exe = adb_exe();
+    let mut cmd = Command::new(exe);
+    cmd.args(["-s", &serial, "exec-in", &cmd_str]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = match cmd.spawn() {
+        Ok(c) => {
+            job_assign_child(&c);
+            c
+        }
+        Err(e) => return json!({"ok":false, "error": format!("无法启动 adb：{}", e)}),
+    };
+    let mut si = match child.stdin.take() {
+        Some(x) => x,
+        None => return json!({"ok":false, "error":"无法写入 adb 输入"}),
+    };
+    let mut se = child.stderr.take();
+    let id = format!("j{}", now_ms());
+    let job_name = if name.is_empty() { "还原镜像".to_string() } else { format!("还原 {}", name) };
+    let job = Arc::new(Job {
+        id: id.clone(),
+        name: job_name,
+        serial: serial.clone(),
+        dev: dev.clone(),
+        path: image.clone(),
+        total,
+        done: AtomicU64::new(0),
+        state: Mutex::new("running".into()),
+        error: Mutex::new(String::new()),
+        child: Mutex::new(Some(child)),
+        cancel: AtomicBool::new(false),
+        started: now_ms(),
+    });
+    jobs_map().lock().unwrap().insert(id.clone(), job.clone());
+    let job2 = job.clone();
+    let image_thread = image.clone();
+    std::thread::spawn(move || {
+        let mut err_txt = String::new();
+        match std::fs::File::open(&image_thread) {
+            Ok(mut file) => {
+                let mut buf = vec![0u8; 1024 * 256];
+                loop {
+                    if job2.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match file.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Err(e) = si.write_all(&buf[..n]) {
+                                err_txt = format!("写入设备失败：{}", e);
+                                break;
+                            }
+                            job2.done.fetch_add(n as u64, Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            err_txt = e.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) => { err_txt = format!("读取镜像失败：{}", e); }
+        }
+        drop(si);
+        if let Some(ref mut se) = se {
+            let mut eb = Vec::new();
+            let _ = se.read_to_end(&mut eb);
+            if !eb.is_empty() {
+                let t = String::from_utf8_lossy(&eb).to_string();
+                if err_txt.is_empty() { err_txt = t; } else { err_txt.push_str(&t); }
+            }
+        }
+        let mut code = -1;
+        if let Some(mut ch) = job2.child.lock().unwrap().take() {
+            if let Ok(st) = ch.wait() {
+                code = st.code().unwrap_or(-1);
+            }
+        }
+        let done = job2.done.load(Ordering::SeqCst);
+        if job2.cancel.load(Ordering::SeqCst) {
+            *job2.state.lock().unwrap() = "canceled".into();
+        } else if done == total && code == 0 {
+            *job2.state.lock().unwrap() = "done".into();
+        } else {
+            let mut e = err_txt.trim().to_string();
+            if e.is_empty() {
+                e = format!("还原失败（退出码 {}，已写入 {} / {} 字节）", code, done, total);
+            }
+            *job2.error.lock().unwrap() = e;
+            *job2.state.lock().unwrap() = "error".into();
+        }
+    });
+    json!({"ok":true, "id": id, "path": image, "name": job.name, "total": total})
+}
+
+fn valid_pkg(pkg: &str) -> bool {
+    let p = pkg.trim();
+    !p.is_empty() && p.len() <= 160 && p.contains('.') && !p.starts_with('.') && !p.ends_with('.')
+        && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+fn su_shell_cmd(mode: &str, inner: &str) -> String {
+    if mode == "su0" {
+        format!("su 0 sh -c {}", q(inner))
+    } else {
+        format!("su -c {}", q(inner))
+    }
+}
+
+fn app_data_backup_dir(serial: &str, dir: &str) -> String {
+    if !dir.trim().is_empty() {
+        return dir.trim().to_string();
+    }
+    let up = std::env::var("USERPROFILE").unwrap_or_default();
+    format!("{}\\Documents\\ONLYLINK\\adb-app-backups\\{}", up, clean_name(serial))
+}
+
+fn start_app_data_backup(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    let pkg = s(p, "pkg").trim().to_string();
+    if serial.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少设备序列号"});
+    }
+    if !valid_pkg(&pkg) {
+        return json!({"ok":false, "error":"应用包名格式不正确"});
+    }
+    let mode = root_mode(&serial);
+    if mode.is_empty() {
+        return json!({"ok":false, "error":"设备未 Root，无法读取应用数据"});
+    }
+    let dir = app_data_backup_dir(&serial, &s(p, "dir"));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return json!({"ok":false, "error": format!("无法创建保存目录：{}", e)});
+    }
+    let fname = format!("{}_{}.tar", clean_name(&pkg), now_stamp());
+    let path = Path::new(&dir).join(&fname);
+    let file = match std::fs::File::create(&path) {
+        Ok(f) => f,
+        Err(e) => return json!({"ok":false, "error": format!("无法创建备份文件：{}", e)}),
+    };
+    let inner = format!("tar -cpf - -C /data/data {}", pkg);
+    let cmd_str = su_shell_cmd(&mode, &inner);
+    let mut cmd = Command::new(adb_exe());
+    cmd.args(["-s", &serial, "exec-out", &cmd_str]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = match cmd.spawn() {
+        Ok(c) => {
+            job_assign_child(&c);
+            c
+        }
+        Err(e) => return json!({"ok":false, "error": format!("无法启动 adb：{}", e)}),
+    };
+    let mut so = match child.stdout.take() {
+        Some(x) => x,
+        None => return json!({"ok":false, "error":"无法读取 adb 输出"}),
+    };
+    let mut se = child.stderr.take();
+    let id = format!("j{}", now_ms());
+    let job = Arc::new(Job {
+        id: id.clone(),
+        name: format!("应用数据备份 {}", pkg),
+        serial: serial.clone(),
+        dev: format!("/data/data/{}", pkg),
+        path: path.to_string_lossy().to_string(),
+        total: 0,
+        done: AtomicU64::new(0),
+        state: Mutex::new("running".into()),
+        error: Mutex::new(String::new()),
+        child: Mutex::new(Some(child)),
+        cancel: AtomicBool::new(false),
+        started: now_ms(),
+    });
+    jobs_map().lock().unwrap().insert(id.clone(), job.clone());
+    let job2 = job.clone();
+    std::thread::spawn(move || {
+        let mut file = file;
+        let mut buf = vec![0u8; 1024 * 256];
+        let mut err_txt = String::new();
+        loop {
+            match so.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if job2.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if file.write_all(&buf[..n]).is_err() {
+                        err_txt = "写入本地文件失败".into();
+                        break;
+                    }
+                    job2.done.fetch_add(n as u64, Ordering::SeqCst);
+                }
+                Err(e) => {
+                    err_txt = e.to_string();
+                    break;
+                }
+            }
+        }
+        if let Some(ref mut se) = se {
+            let mut eb = Vec::new();
+            let _ = se.read_to_end(&mut eb);
+            if !eb.is_empty() {
+                let t = String::from_utf8_lossy(&eb).to_string();
+                if err_txt.is_empty() { err_txt = t; } else { err_txt.push_str(&t); }
+            }
+        }
+        let mut code = -1;
+        if let Some(mut ch) = job2.child.lock().unwrap().take() {
+            if let Ok(st) = ch.wait() {
+                code = st.code().unwrap_or(-1);
+            }
+        }
+        let _ = file.flush();
+        let done = job2.done.load(Ordering::SeqCst);
+        if job2.cancel.load(Ordering::SeqCst) {
+            *job2.state.lock().unwrap() = "canceled".into();
+        } else if done > 0 && code == 0 {
+            *job2.state.lock().unwrap() = "done".into();
+        } else {
+            let mut e = err_txt.trim().to_string();
+            if e.is_empty() {
+                e = format!("应用数据备份失败（退出码 {}，已写入 {} 字节）", code, done);
+            }
+            *job2.error.lock().unwrap() = e;
+            *job2.state.lock().unwrap() = "error".into();
+        }
+    });
+    json!({"ok":true, "id": id, "path": job.path, "name": job.name, "total": 0})
+}
+
+fn start_app_data_restore(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    let pkg = s(p, "pkg").trim().to_string();
+    let image = s(p, "image");
+    if serial.trim().is_empty() {
+        return json!({"ok":false, "error":"缺少设备序列号"});
+    }
+    if !valid_pkg(&pkg) {
+        return json!({"ok":false, "error":"应用包名格式不正确"});
+    }
+    let meta = match std::fs::metadata(&image) {
+        Ok(m) if m.is_file() => m,
+        _ => return json!({"ok":false, "error": format!("备份文件不存在：{}", image)}),
+    };
+    let total = meta.len();
+    if total == 0 {
+        return json!({"ok":false, "error":"备份文件为空"});
+    }
+    let mode = root_mode(&serial);
+    if mode.is_empty() {
+        return json!({"ok":false, "error":"设备未 Root，无法恢复应用数据"});
+    }
+    let inner = "tar -xpf - -C /data/data".to_string();
+    let cmd_str = su_shell_cmd(&mode, &inner);
+    let mut cmd = Command::new(adb_exe());
+    cmd.args(["-s", &serial, "exec-in", &cmd_str]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = match cmd.spawn() {
+        Ok(c) => {
+            job_assign_child(&c);
+            c
+        }
+        Err(e) => return json!({"ok":false, "error": format!("无法启动 adb：{}", e)}),
+    };
+    let mut si = match child.stdin.take() {
+        Some(x) => x,
+        None => return json!({"ok":false, "error":"无法写入 adb 输入"}),
+    };
+    let mut se = child.stderr.take();
+    let id = format!("j{}", now_ms());
+    let job = Arc::new(Job {
+        id: id.clone(),
+        name: format!("应用数据恢复 {}", pkg),
+        serial: serial.clone(),
+        dev: format!("/data/data/{}", pkg),
+        path: image.clone(),
+        total,
+        done: AtomicU64::new(0),
+        state: Mutex::new("running".into()),
+        error: Mutex::new(String::new()),
+        child: Mutex::new(Some(child)),
+        cancel: AtomicBool::new(false),
+        started: now_ms(),
+    });
+    jobs_map().lock().unwrap().insert(id.clone(), job.clone());
+    let job2 = job.clone();
+    let image_thread = image.clone();
+    std::thread::spawn(move || {
+        let mut err_txt = String::new();
+        match std::fs::File::open(&image_thread) {
+            Ok(mut file) => {
+                let mut buf = vec![0u8; 1024 * 256];
+                loop {
+                    if job2.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match file.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Err(e) = si.write_all(&buf[..n]) {
+                                err_txt = format!("写入设备失败：{}", e);
+                                break;
+                            }
+                            job2.done.fetch_add(n as u64, Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            err_txt = e.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) => { err_txt = format!("读取备份文件失败：{}", e); }
+        }
+        drop(si);
+        if let Some(ref mut se) = se {
+            let mut eb = Vec::new();
+            let _ = se.read_to_end(&mut eb);
+            if !eb.is_empty() {
+                let t = String::from_utf8_lossy(&eb).to_string();
+                if err_txt.is_empty() { err_txt = t; } else { err_txt.push_str(&t); }
+            }
+        }
+        let mut code = -1;
+        if let Some(mut ch) = job2.child.lock().unwrap().take() {
+            if let Ok(st) = ch.wait() {
+                code = st.code().unwrap_or(-1);
+            }
+        }
+        let done = job2.done.load(Ordering::SeqCst);
+        if job2.cancel.load(Ordering::SeqCst) {
+            *job2.state.lock().unwrap() = "canceled".into();
+        } else if done == total && code == 0 {
+            let rc = format!("restorecon -R /data/data/{} 2>/dev/null", pkg);
+            let rc_cmd = su_shell_cmd(&mode, &rc);
+            let _ = adb_text(&serial, &["shell", &rc_cmd], 5000);
+            *job2.state.lock().unwrap() = "done".into();
+        } else {
+            let mut e = err_txt.trim().to_string();
+            if e.is_empty() {
+                e = format!("应用数据恢复失败（退出码 {}，已写入 {} / {} 字节）", code, done, total);
+            }
+            *job2.error.lock().unwrap() = e;
+            *job2.state.lock().unwrap() = "error".into();
+        }
+    });
+    json!({"ok":true, "id": id, "path": image, "name": job.name, "total": total})
+}
+
 fn job_json(j: &Arc<Job>) -> Value {
     let state = j.state.lock().unwrap().clone();
     let error = j.error.lock().unwrap().clone();
@@ -3187,6 +3850,15 @@ struct ScrcpyEntry {
     want_embed: bool,
     place: Option<ScrcpyPlace>,
     title: String,
+    cur_w: f64,
+    cur_h: f64,
+    rot: i32,
+    detached_long: f64,
+    detached_aspect: f64,
+    detached_cw: f64,
+    detached_ch: f64,
+    detached_cx: f64,
+    detached_cy: f64,
 }
 
 static SCRCPY: OnceLock<Mutex<HashMap<String, ScrcpyEntry>>> = OnceLock::new();
@@ -3851,7 +4523,9 @@ fn scrcpy_start(p: &Value) -> Value {
                         if let Some(pl) = pl {
                             unsafe { scrcpy_apply_place(e.hwnd, main_hwnd, &pl) };
                         }
-                        return json!({"ok":true, "attached":true});
+                        let cw = e.cur_w;
+                        let chh = e.cur_h;
+                        return json!({"ok":true, "attached":true, "w":cw, "h":chh});
                     }
                 }
                 return json!({"ok":false, "error":"该设备已启动 scrcpy 窗口"});
@@ -3890,18 +4564,19 @@ fn scrcpy_start(p: &Value) -> Value {
     if p.get("turnScreenOff").and_then(|x| x.as_bool()).unwrap_or(false) {
         args.push("--turn-screen-off".into());
     }
-    let (dev_w, dev_h) = if want_embed {
-        (0.0, 0.0)
+    let sw = num_f(p, "screenW");
+    let sh = num_f(p, "screenH");
+    let (base_w, base_h) = if sw >= 240.0 && sh >= 240.0 && sw <= 10000.0 && sh <= 10000.0 {
+        (sw, sh)
     } else {
-        let sw = num_f(p, "screenW");
-        let sh = num_f(p, "screenH");
-        if sw >= 240.0 && sh >= 240.0 && sw <= 6000.0 && sh <= 6000.0 {
-            remember_device_size(&serial, sw as u32, sh as u32);
-            (sw, sh)
-        } else {
-            device_screen_size(&serial)
-        }
+        query_wm_base_size(&serial).unwrap_or((1080.0, 1920.0))
     };
+    let init_rot = device_rotation_quarter(&serial).unwrap_or(0);
+    let (dev_w, dev_h) = oriented_size(base_w, base_h, init_rot);
+    let mut det_cw = 0.0f64;
+    let mut det_ch = 0.0f64;
+    let mut det_cx = 0.0f64;
+    let mut det_cy = 0.0f64;
     if !want_embed {
         let main_hwnd = crate::win::main_hwnd();
         let (x, y, w, hh) = detached_window_rect(main_hwnd, dev_w, dev_h);
@@ -3909,6 +4584,10 @@ fn scrcpy_start(p: &Value) -> Value {
         unsafe { AdjustWindowRectEx(&mut fr, WS_OVERLAPPEDWINDOW, 0, 0) };
         let cw = (w - (fr.right - fr.left)).max(120);
         let ch = (hh - (fr.bottom - fr.top)).max(120);
+        det_cw = cw as f64;
+        det_ch = ch as f64;
+        det_cx = x as f64 + w as f64 / 2.0;
+        det_cy = y as f64 + hh as f64 / 2.0;
         args.push(format!("--window-x={}", x));
         args.push(format!("--window-y={}", y));
         args.push(format!("--window-width={}", cw));
@@ -3932,6 +4611,15 @@ fn scrcpy_start(p: &Value) -> Value {
                     want_embed,
                     place: None,
                     title: title.clone(),
+                    cur_w: dev_w,
+                    cur_h: dev_h,
+                    rot: init_rot,
+                    detached_long: if want_embed { 0.0 } else { det_cw.max(det_ch) },
+                    detached_aspect: if want_embed || dev_h <= 0.0 { 0.0 } else { dev_w / dev_h },
+                    detached_cw: det_cw,
+                    detached_ch: det_ch,
+                    detached_cx: det_cx,
+                    detached_cy: det_cy,
                 },
             );
             if want_embed {
@@ -3943,7 +4631,9 @@ fn scrcpy_start(p: &Value) -> Value {
                 let t2 = title.clone();
                 std::thread::spawn(move || scrcpy_watch_detached(s2, pid, t2, dev_w, dev_h));
             }
-            json!({"ok":true, "embed": want_embed})
+            let s3 = serial.clone();
+            std::thread::spawn(move || scrcpy_watch_orientation(s3, pid, base_w, base_h, init_rot));
+            json!({"ok":true, "embed": want_embed, "w": dev_w, "h": dev_h})
         }
         Err(e) => {
             crate::win::hide_scrcpy_loading();
@@ -3966,15 +4656,8 @@ fn scrcpy_place_action(p: &Value) -> Value {
     let (found, oh, show) = {
         let mut m = scrcpy_map().lock().unwrap();
         if let Some(e) = m.get_mut(&serial) {
-            let unchanged = match e.place.as_ref() {
-                Some(old) => {
-                    old.x == pl.x && old.y == pl.y && old.w == pl.w && old.h == pl.h
-                        && old.vw == pl.vw && old.vh == pl.vh && old.visible == pl.visible
-                }
-                None => false,
-            };
             e.place = Some(pl.clone());
-            if e.hwnd != 0 && e.attached && !unchanged {
+            if e.hwnd != 0 && e.attached {
                 let main_hwnd = crate::win::main_hwnd();
                 if main_hwnd != 0 {
                     unsafe { scrcpy_apply_place(e.hwnd, main_hwnd, &pl) };
@@ -3993,44 +4676,111 @@ fn scrcpy_place_action(p: &Value) -> Value {
     }
 }
 
-fn device_screen_size(serial: &str) -> (f64, f64) {
-    let (cw, ch) = cached_device_size(serial);
-    if cw >= 240.0 && ch >= 240.0 {
-        return (cw, ch);
+fn parse_size_pair(s: &str) -> Option<(f64, f64)> {
+    let t = s.trim();
+    let (w, h) = t.split_once('x').or_else(|| t.split_once('X'))?;
+    let w: f64 = w.trim().parse().ok()?;
+    let h: f64 = h.trim().parse().ok()?;
+    if w >= 240.0 && h >= 240.0 && w <= 10000.0 && h <= 10000.0 {
+        Some((w, h))
+    } else {
+        None
     }
-    let out = match adb_text(serial, &["shell", "wm size 2>/dev/null; dumpsys input 2>/dev/null | grep -m1 -i orientation"], 1600) {
-        Ok((_, o, e)) => if o.trim().is_empty() { e } else { o },
-        Err(_) => String::new(),
-    };
+}
+
+fn query_wm_base_size(serial: &str) -> Option<(f64, f64)> {
+    let out = adb_text(serial, &["shell", "wm size 2>/dev/null"], 1600).ok()?;
+    let text = if out.1.trim().is_empty() { out.2 } else { out.1 };
     let mut phys: Option<(f64, f64)> = None;
     let mut over: Option<(f64, f64)> = None;
-    let parse_wh = |s: &str| -> Option<(f64, f64)> {
-        let t = s.trim();
-        let (w, h) = t.split_once('x').or_else(|| t.split_once('X'))?;
-        let w: f64 = w.trim().parse().ok()?;
-        let h: f64 = h.trim().parse().ok()?;
-        if w > 0.0 && h > 0.0 { Some((w, h)) } else { None }
-    };
-    let mut landscape = false;
-    for line in out.lines() {
+    for line in text.lines() {
         let l = line.trim();
-        let low = l.to_ascii_lowercase();
         if let Some(rest) = l.strip_prefix("Physical size:") {
-            if let Some(v) = parse_wh(rest) { phys = Some(v); }
+            if let Some(v) = parse_size_pair(rest) { phys = Some(v); }
         } else if let Some(rest) = l.strip_prefix("Override size:") {
-            if let Some(v) = parse_wh(rest) { over = Some(v); }
-        } else if low.contains("orientation") {
-            let mut num = String::new();
-            for ch in l.chars() {
-                if ch.is_ascii_digit() { num.push(ch); } else if !num.is_empty() { break; }
-            }
-            if let Ok(v) = num.parse::<i32>() {
-                if v == 1 || v == 3 || v == 90 || v == 270 { landscape = true; }
+            if let Some(v) = parse_size_pair(rest) { over = Some(v); }
+        }
+    }
+    over.or(phys)
+}
+
+fn norm_rotation(v: i32) -> i32 {
+    let deg = if v >= 90 { v } else { v.saturating_mul(90) };
+    ((deg / 90) % 4 + 4) % 4
+}
+
+fn parse_rotation_from_text(text: &str) -> Option<i32> {
+    const KEYS: [&str; 7] = [
+        "mCurrentOrientation=",
+        "mDisplayRotation=ROTATION_",
+        "mRotation=ROTATION_",
+        "SurfaceOrientation:",
+        "SurfaceOrientation=",
+        "mRotation=",
+        "mCurrentRotation=",
+    ];
+    for line in text.lines() {
+        let l = line.trim();
+        for key in KEYS {
+            if let Some(pos) = l.find(key) {
+                let rest = &l[pos + key.len()..];
+                let mut num = String::new();
+                for ch in rest.chars() {
+                    if ch.is_ascii_digit() {
+                        num.push(ch);
+                    } else if !num.is_empty() {
+                        break;
+                    } else if ch == ':' || ch == '=' || ch == ' ' {
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+                if let Ok(v) = num.parse::<i32>() {
+                    return Some(norm_rotation(v));
+                }
             }
         }
     }
-    let (mut w, mut h) = over.or(phys).unwrap_or((1080.0, 1920.0));
-    if landscape { std::mem::swap(&mut w, &mut h); }
+    None
+}
+
+fn device_rotation_quarter(serial: &str) -> Option<i32> {
+    const PROBES: [&str; 3] = [
+        "dumpsys display 2>/dev/null | grep -m1 mCurrentOrientation",
+        "dumpsys window displays 2>/dev/null | grep -m1 mDisplayRotation=ROTATION_",
+        "dumpsys input 2>/dev/null | grep -m1 SurfaceOrientation",
+    ];
+    for probe in PROBES {
+        if let Ok((_, o, e)) = adb_text(serial, &["shell", probe], 1600) {
+            let text = if o.trim().is_empty() { e } else { o };
+            if let Some(r) = parse_rotation_from_text(&text) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+fn oriented_size(base_w: f64, base_h: f64, rot: i32) -> (f64, f64) {
+    if rot.rem_euclid(2) == 1 {
+        (base_h, base_w)
+    } else {
+        (base_w, base_h)
+    }
+}
+
+fn device_screen_size(serial: &str) -> (f64, f64) {
+    let (base_w, base_h) = query_wm_base_size(serial).unwrap_or_else(|| {
+        let (cw, ch) = cached_device_size(serial);
+        if cw >= 240.0 && ch >= 240.0 {
+            (cw, ch)
+        } else {
+            (1080.0, 1920.0)
+        }
+    });
+    let rot = device_rotation_quarter(serial).unwrap_or(0);
+    let (w, h) = oriented_size(base_w, base_h, rot);
     remember_device_size(serial, w as u32, h as u32);
     (w, h)
 }
@@ -4077,6 +4827,228 @@ unsafe fn place_detached_window(h: HWND, main_hwnd: isize, dev_w: f64, dev_h: f6
     }
 }
 
+unsafe fn set_detached_client_rect(h: HWND, cw: f64, ch: f64, cx: f64, cy: f64) {
+    let mut wr: RECT = std::mem::zeroed();
+    let mut cr: RECT = std::mem::zeroed();
+    if GetWindowRect(h, &mut wr) == 0 || GetClientRect(h, &mut cr) == 0 {
+        return;
+    }
+    let old_cw = (cr.right - cr.left).max(120) as f64;
+    let old_ch = (cr.bottom - cr.top).max(120) as f64;
+    let chrome_w = ((wr.right - wr.left) as f64 - old_cw).max(0.0);
+    let chrome_h = ((wr.bottom - wr.top) as f64 - old_ch).max(0.0);
+    let scr_w = GetSystemMetrics(0).max(640) as f64;
+    let scr_h = GetSystemMetrics(1).max(420) as f64;
+    let nw = (cw + chrome_w).round().max(160.0) as i32;
+    let nh = (ch + chrome_h).round().max(160.0) as i32;
+    let nx = (cx - nw as f64 / 2.0).round() as i32;
+    let ny = (cy - nh as f64 / 2.0).round() as i32;
+    let nx = nx.max(0).min((scr_w as i32 - nw).max(0));
+    let ny = ny.max(0).min((scr_h as i32 - nh).max(0));
+    SetWindowPos(h, std::ptr::null_mut(), nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+unsafe fn resize_detached_window_for_aspect(
+    h: HWND,
+    dev_w: f64,
+    dev_h: f64,
+    canon_long: &mut f64,
+    applied_aspect: &mut f64,
+    last_w: &mut f64,
+    last_h: &mut f64,
+    cx: &mut f64,
+    cy: &mut f64,
+) {
+    if h.is_null() || IsWindow(h) == 0 || dev_w <= 0.0 || dev_h <= 0.0 {
+        return;
+    }
+    if IsIconic(h) != 0 || IsZoomed(h) != 0 {
+        return;
+    }
+    let mut wr: RECT = std::mem::zeroed();
+    if GetWindowRect(h, &mut wr) == 0 {
+        return;
+    }
+    let mut cr: RECT = std::mem::zeroed();
+    if GetClientRect(h, &mut cr) == 0 {
+        return;
+    }
+    let old_cw = (cr.right - cr.left).max(120) as f64;
+    let old_ch = (cr.bottom - cr.top).max(120) as f64;
+    let cur_cx = (wr.left + wr.right) as f64 / 2.0;
+    let cur_cy = (wr.top + wr.bottom) as f64 / 2.0;
+    let cur_aspect = old_cw / old_ch.max(1.0);
+    if *applied_aspect <= 0.0 {
+        *applied_aspect = cur_aspect;
+    }
+    let same_aspect = (cur_aspect - *applied_aspect).abs() / *applied_aspect < 0.08;
+    let close_dims = (old_cw - *last_w).abs() <= 8.0 && (old_ch - *last_h).abs() <= 8.0;
+    if same_aspect {
+        if !close_dims || *last_w <= 0.0 {
+            *canon_long = old_cw.max(old_ch).max(120.0);
+        }
+        *cx = cur_cx;
+        *cy = cur_cy;
+    }
+    if *cx == 0.0 && *cy == 0.0 {
+        *cx = cur_cx;
+        *cy = cur_cy;
+    }
+    if *canon_long <= 0.0 {
+        *canon_long = old_cw.max(old_ch).max(120.0);
+    }
+    let scr_w = GetSystemMetrics(0).max(640) as f64;
+    let scr_h = GetSystemMetrics(1).max(420) as f64;
+    let max_outer_w = 2880.0f64.min(scr_w * 0.90).max(320.0);
+    let max_outer_h = 1680.0f64.min(scr_h * 0.88).max(240.0);
+    let chrome_w = ((wr.right - wr.left) as f64 - old_cw).max(0.0);
+    let chrome_h = ((wr.bottom - wr.top) as f64 - old_ch).max(0.0);
+    let max_cw = (max_outer_w - chrome_w).max(160.0);
+    let max_ch = (max_outer_h - chrome_h).max(160.0);
+    let aspect = dev_w / dev_h;
+    let base_long = *canon_long;
+    let (mut cw, mut ch) = if aspect >= 1.0 {
+        (base_long, base_long / aspect)
+    } else {
+        (base_long * aspect, base_long)
+    };
+    let fit = (max_cw / cw).min(max_ch / ch);
+    if fit < 1.0 {
+        cw *= fit;
+        ch *= fit;
+    }
+    cw = cw.max(120.0);
+    ch = ch.max(120.0);
+    set_detached_client_rect(h, cw, ch, *cx, *cy);
+    *last_w = cw;
+    *last_h = ch;
+    *applied_aspect = aspect;
+}
+
+fn scrcpy_enforce_detached(serial: String, pid: u32, rot: i32) {
+    const DELAYS: [u64; 5] = [250, 650, 1150, 1700, 2400];
+    let mut prev = 0u64;
+    for delay in DELAYS {
+        std::thread::sleep(Duration::from_millis(delay - prev));
+        prev = delay;
+        let mut m = scrcpy_map().lock().unwrap();
+        let Some(e) = m.get_mut(&serial) else { return };
+        if e.pid != pid || e.attached || e.want_embed || e.hwnd == 0 || e.rot != rot {
+            return;
+        }
+        if e.detached_cw < 120.0 || e.detached_ch < 120.0 {
+            continue;
+        }
+        let h = e.hwnd as HWND;
+        unsafe {
+            if IsIconic(h) != 0 || IsWindow(h) == 0 {
+                continue;
+            }
+            let mut cr: RECT = std::mem::zeroed();
+            if GetClientRect(h, &mut cr) == 0 {
+                continue;
+            }
+            let cw = (cr.right - cr.left) as f64;
+            let ch = (cr.bottom - cr.top) as f64;
+            if (cw - e.detached_cw).abs() > 8.0 || (ch - e.detached_ch).abs() > 8.0 {
+                set_detached_client_rect(h, e.detached_cw, e.detached_ch, e.detached_cx, e.detached_cy);
+            }
+        }
+    }
+}
+
+fn scrcpy_enforce_embedded(serial: String, pid: u32, rot: i32) {
+    const DELAYS: [u64; 5] = [300, 750, 1300, 1900, 2600];
+    let mut prev = 0u64;
+    for delay in DELAYS {
+        std::thread::sleep(Duration::from_millis(delay - prev));
+        prev = delay;
+        let job = {
+            let m = scrcpy_map().lock().unwrap();
+            match m.get(&serial) {
+                Some(e) if e.pid == pid && e.attached && e.hwnd != 0 && e.rot == rot => {
+                    e.place.clone().map(|pl| (e.hwnd, pl))
+                }
+                _ => None,
+            }
+        };
+        let Some((hwnd, pl)) = job else { continue };
+        let main_hwnd = crate::win::main_hwnd();
+        if main_hwnd != 0 {
+            unsafe { scrcpy_apply_place(hwnd, main_hwnd, &pl); }
+        }
+    }
+}
+
+fn scrcpy_watch_orientation(serial: String, pid: u32, base_w: f64, base_h: f64, mut last_rot: i32) {
+    loop {
+        std::thread::sleep(Duration::from_millis(450));
+        {
+            let m = scrcpy_map().lock().unwrap();
+            match m.get(&serial) {
+                Some(e) if e.pid == pid => {}
+                _ => return,
+            }
+        }
+        let rot = match device_rotation_quarter(&serial) {
+            Some(r) => r,
+            None => continue,
+        };
+        if rot == last_rot {
+            continue;
+        }
+        last_rot = rot;
+        let (w, h) = oriented_size(base_w, base_h, rot);
+        let mut need_detached = false;
+        let mut need_embedded = false;
+        {
+            let mut m = scrcpy_map().lock().unwrap();
+            if let Some(e) = m.get_mut(&serial) {
+                if e.pid != pid {
+                    return;
+                }
+                if e.cur_w == w && e.cur_h == h && e.rot == rot {
+                    continue;
+                }
+                e.rot = rot;
+                e.cur_w = w;
+                e.cur_h = h;
+                if e.hwnd != 0 && !e.attached && !e.want_embed {
+                    let hwnd = e.hwnd as HWND;
+                    let mut canon = e.detached_long;
+                    let mut aspect = e.detached_aspect;
+                    let mut lw = e.detached_cw;
+                    let mut lh = e.detached_ch;
+                    let mut cx = e.detached_cx;
+                    let mut cy = e.detached_cy;
+                    unsafe {
+                        resize_detached_window_for_aspect(hwnd, w, h, &mut canon, &mut aspect, &mut lw, &mut lh, &mut cx, &mut cy);
+                    }
+                    e.detached_long = canon;
+                    e.detached_aspect = aspect;
+                    e.detached_cw = lw;
+                    e.detached_ch = lh;
+                    e.detached_cx = cx;
+                    e.detached_cy = cy;
+                    need_detached = true;
+                } else if e.hwnd != 0 && e.attached {
+                    need_embedded = true;
+                }
+            } else {
+                return;
+            }
+        }
+        if need_detached {
+            let s = serial.clone();
+            std::thread::spawn(move || scrcpy_enforce_detached(s, pid, rot));
+        }
+        if need_embedded {
+            let s = serial.clone();
+            std::thread::spawn(move || scrcpy_enforce_embedded(s, pid, rot));
+        }
+    }
+}
+
 fn scrcpy_detach_action(serial: &str) -> Value {
     let (dev_w, dev_h) = device_screen_size(serial);
     let mut m = scrcpy_map().lock().unwrap();
@@ -4085,6 +5057,7 @@ fn scrcpy_detach_action(serial: &str) -> Value {
         if e.hwnd == 0 {
             return json!({"ok":false, "error":"scrcpy 窗口尚未就绪"});
         }
+        let mut det_metrics: Option<(f64, f64, f64, f64, f64, f64)> = None;
         {
             let h = e.hwnd as HWND;
             unsafe {
@@ -4099,10 +5072,34 @@ fn scrcpy_detach_action(serial: &str) -> Value {
                 place_detached_window(h, main_hwnd, dev_w, dev_h, false);
                 place_detached_window(h, main_hwnd, dev_w, dev_h, true);
                 SetForegroundWindow(h);
+                let mut wr: RECT = std::mem::zeroed();
+                let mut cr: RECT = std::mem::zeroed();
+                if GetWindowRect(h, &mut wr) != 0 && GetClientRect(h, &mut cr) != 0 {
+                    let cw = (cr.right - cr.left).max(120) as f64;
+                    let ch = (cr.bottom - cr.top).max(120) as f64;
+                    det_metrics = Some((
+                        cw,
+                        ch,
+                        cw.max(ch),
+                        if dev_h > 0.0 { dev_w / dev_h } else { 0.0 },
+                        (wr.left + wr.right) as f64 / 2.0,
+                        (wr.top + wr.bottom) as f64 / 2.0,
+                    ));
+                }
             }
             e.attached = false;
             e.want_embed = false;
             e.place = None;
+            e.cur_w = dev_w;
+            e.cur_h = dev_h;
+            if let Some((cw, ch, lg, asp, cx, cy)) = det_metrics {
+                e.detached_cw = cw;
+                e.detached_ch = ch;
+                e.detached_long = lg;
+                e.detached_aspect = asp;
+                e.detached_cx = cx;
+                e.detached_cy = cy;
+            }
             let pad_id = format!("pad_{}", clean_name(serial));
             let _ = crate::win::open_scrcpy_pad(&pad_id, serial);
             crate::win::close_detach_overlay(serial);
@@ -4173,6 +5170,7 @@ fn scrcpy_status() -> Value {
     let mut embedded = Vec::new();
     let mut detached = Vec::new();
     let mut starting = Vec::new();
+    let mut sizes = serde_json::Map::new();
     {
         let mut m = scrcpy_map().lock().unwrap();
         let keys: Vec<String> = m.keys().cloned().collect();
@@ -4185,6 +5183,9 @@ fn scrcpy_status() -> Value {
                     }
                     _ => {
                         running.push(k.clone());
+                        if e.cur_w >= 1.0 && e.cur_h >= 1.0 {
+                            sizes.insert(k.clone(), json!({"w": e.cur_w, "h": e.cur_h}));
+                        }
                         if e.attached && e.hwnd != 0 {
                             embedded.push(k.clone());
                         } else if e.want_embed && e.hwnd == 0 {
@@ -4209,7 +5210,7 @@ fn scrcpy_status() -> Value {
         crate::win::close_scrcpy_pad(&format!("pad_{}", clean_name(&k)));
         crate::win::close_scrcpy_plus_for_serial(&k);
     }
-    json!({"ok":true, "running":running, "embedded":embedded, "detached":detached, "starting":starting})
+    json!({"ok":true, "running":running, "embedded":embedded, "detached":detached, "starting":starting, "sizes":sizes})
 }
 
 fn shell_run(p: &Value) -> Value {
@@ -4261,6 +5262,679 @@ fn screenshot_json(p: &Value) -> Value {
     }
 }
 
+fn mdns_list() -> Vec<Value> {
+    let mut items = Vec::new();
+    let Ok((_, o, e)) = adb_text("", &["mdns", "services"], 7000) else {
+        return items;
+    };
+    let src = if o.trim().is_empty() { e } else { o };
+    for line in src.lines() {
+        let line = line.trim();
+        if !line.contains("_adb-tls-") {
+            continue;
+        }
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.len() < 3 {
+            continue;
+        }
+        let addr = toks
+            .iter()
+            .rev()
+            .find(|t| t.contains(':') && !t.contains("_tcp"))
+            .copied()
+            .unwrap_or("");
+        if addr.is_empty() {
+            continue;
+        }
+        let service = toks
+            .iter()
+            .find(|t| t.contains("_adb-tls-"))
+            .copied()
+            .unwrap_or("");
+        let name = toks.first().copied().unwrap_or("");
+        let connect = service.contains("_adb-tls-connect");
+        let pairing = service.contains("_adb-tls-pairing");
+        items.push(json!({
+            "name": name,
+            "service": service,
+            "addr": addr,
+            "connect": connect,
+            "pairing": pairing
+        }));
+    }
+    items
+}
+
+fn mdns_action() -> Value {
+    json!({"ok": true, "items": mdns_list()})
+}
+
+fn pair_action(p: &Value) -> Value {
+    let addr = s(p, "addr").trim().to_string();
+    let code = s(p, "code").trim().replace(' ', "");
+    if addr.is_empty() || !addr.contains(':') {
+        return json!({"ok": false, "error": "请输入配对地址，例如 192.168.2.72:41234"});
+    }
+    if code.is_empty() {
+        return json!({"ok": false, "error": "请输入设备屏幕上的配对码"});
+    }
+    match adb_text("", &["pair", &addr, &code], 45000) {
+        Ok((c, o, e)) => {
+            let msg = format!("{}{}", o, e).trim().to_string();
+            let low = msg.to_lowercase();
+            let ok = low.contains("successfully paired") || (c == 0 && low.contains("success"));
+            let items = if ok { mdns_list() } else { Vec::new() };
+            let host = addr.split(':').next().unwrap_or("");
+            let connect = items
+                .iter()
+                .find(|x| {
+                    x["connect"].as_bool().unwrap_or(false)
+                        && x["addr"]
+                            .as_str()
+                            .unwrap_or("")
+                            .split(':')
+                            .next()
+                            .unwrap_or("")
+                            == host
+                })
+                .and_then(|x| x["addr"].as_str())
+                .unwrap_or("")
+                .to_string();
+            json!({
+                "ok": ok,
+                "msg": msg,
+                "error": if ok { String::new() } else { msg.clone() },
+                "items": items,
+                "connect": connect
+            })
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+fn logcat_poll_action(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    if serial.trim().is_empty() {
+        return json!({"ok": false, "error": "缺少设备序列号"});
+    }
+    let lines = p
+        .get("lines")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(400)
+        .clamp(50, 3000);
+    let n = lines.to_string();
+    match adb_text(&serial, &["logcat", "-d", "-v", "threadtime", "-t", &n, "*:V"], 15000) {
+        Ok((_, o, e)) => {
+            let src = if o.trim().is_empty() { e } else { o };
+            let mut list: Vec<String> = src.lines().map(|x| x.to_string()).collect();
+            if list.len() > lines as usize {
+                let cut = list.len() - lines as usize;
+                list = list.split_off(cut);
+            }
+            json!({"ok": true, "lines": list})
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+fn logcat_clear_action(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    if serial.trim().is_empty() {
+        return json!({"ok": false, "error": "缺少设备序列号"});
+    }
+    match adb_text(&serial, &["logcat", "-c"], 15000) {
+        Ok((c, o, e)) => {
+            let msg = format!("{}{}", o, e).trim().to_string();
+            json!({"ok": c == 0, "msg": msg, "error": if c == 0 { String::new() } else { msg }})
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+fn logcat_save_action(p: &Value) -> Value {
+    let serial = s(p, "serial");
+    let text = s(p, "text");
+    let mut dir = s(p, "dir");
+    if dir.trim().is_empty() {
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        dir = if home.is_empty() {
+            "C:\\Users\\Public\\Documents\\ONLYLINK\\adb-logs".to_string()
+        } else {
+            format!("{}\\Documents\\ONLYLINK\\adb-logs", home)
+        };
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return json!({"ok": false, "error": format!("无法创建目录：{}", dir)});
+    }
+    let safe = serial.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|x| x.as_secs())
+        .unwrap_or(0);
+    let path = PathBuf::from(&dir).join(format!("logcat-{}-{}.txt", safe, ts));
+    let mut body = text;
+    if !body.ends_with('\n') {
+        body.push_str("\r\n");
+    }
+    match std::fs::write(&path, body.as_bytes()) {
+        Ok(_) => json!({"ok": true, "path": path.to_string_lossy()}),
+        Err(e) => json!({"ok": false, "error": format!("保存失败：{}", e)}),
+    }
+}
+
+fn adb_port_rules(serial: &str, reverse: bool) -> Vec<Value> {
+    let verb = if reverse { "reverse" } else { "forward" };
+    let mut rules = Vec::new();
+    let Ok((_, o, e)) = adb_text("", &[verb, "--list"], 8000) else {
+        return rules;
+    };
+    let src = if o.trim().is_empty() { e } else { o };
+    for line in src.lines() {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.len() < 3 {
+            continue;
+        }
+        let rule_serial = toks[0];
+        if !serial.trim().is_empty() && rule_serial != serial {
+            continue;
+        }
+        rules.push(json!({
+            "serial": rule_serial,
+            "local": toks[1],
+            "remote": toks[2],
+            "spec": toks[1],
+            "reverse": reverse
+        }));
+    }
+    rules
+}
+
+fn port_spec(v: &str, default_kind: &str) -> String {
+    let t = v.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.contains(':') {
+        t.to_string()
+    } else {
+        format!("{}:{}", default_kind, t)
+    }
+}
+
+fn adb_ports_action(p: &Value, reverse: bool) -> Value {
+    let serial = s(p, "serial").trim().to_string();
+    let mode = s(p, "mode");
+    let verb = if reverse { "reverse" } else { "forward" };
+    if serial.is_empty() && mode != "list" {
+        return json!({"ok": false, "error": "缺少设备序列号"});
+    }
+    let args_err = |e: String| json!({"ok": false, "error": e, "rules": adb_port_rules(&serial, reverse)});
+    match mode.as_str() {
+        "" | "list" => json!({"ok": true, "rules": adb_port_rules(&serial, reverse), "reverse": reverse}),
+        "add" => {
+            let local = port_spec(&s(p, "lport"), "tcp");
+            let remote = port_spec(&s(p, "rport"), "tcp");
+            if local.is_empty() || remote.is_empty() {
+                return json!({"ok": false, "error": "请填写本地端口和远端端口"});
+            }
+            match adb_text(&serial, &[verb, &local, &remote], 12000) {
+                Ok((c, o, e)) => {
+                    let msg = format!("{}{}", o, e).trim().to_string();
+                    if c == 0 && !msg.to_ascii_lowercase().contains("error") {
+                        json!({"ok": true, "msg": msg, "rules": adb_port_rules(&serial, reverse), "reverse": reverse})
+                    } else {
+                        json!({"ok": false, "error": if msg.is_empty() { format!("{} 失败（退出码 {}）", verb, c) } else { msg }, "rules": adb_port_rules(&serial, reverse), "reverse": reverse})
+                    }
+                }
+                Err(e) => args_err(e),
+            }
+        }
+        "remove" => {
+            let spec = {
+                let sp = s(p, "spec");
+                if sp.trim().is_empty() { port_spec(&s(p, "lport"), "tcp") } else { sp.trim().to_string() }
+            };
+            if spec.is_empty() {
+                return json!({"ok": false, "error": "缺少要移除的端口规则"});
+            }
+            match adb_text(&serial, &[verb, "--remove", &spec], 10000) {
+                Ok((c, o, e)) => {
+                    let msg = format!("{}{}", o, e).trim().to_string();
+                    json!({"ok": c == 0, "msg": msg, "error": if c == 0 { String::new() } else { msg }, "rules": adb_port_rules(&serial, reverse), "reverse": reverse})
+                }
+                Err(e) => args_err(e),
+            }
+        }
+        "remove_all" => match adb_text(&serial, &[verb, "--remove-all"], 10000) {
+            Ok((c, o, e)) => {
+                let msg = format!("{}{}", o, e).trim().to_string();
+                json!({"ok": c == 0, "msg": msg, "error": if c == 0 { String::new() } else { msg }, "rules": adb_port_rules(&serial, reverse), "reverse": reverse})
+            }
+            Err(e) => args_err(e),
+        },
+        _ => json!({"ok": false, "error": format!("未知端口操作：{}", mode)}),
+    }
+}
+
+fn find_fastboot(custom: &str) -> Option<PathBuf> {
+    let c = custom.trim();
+    if !c.is_empty() {
+        let p = PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut dirs = vec![tools_dir()];
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    let names: &[&str] = if cfg!(windows) { &["fastboot.exe", "fastboot.bat", "fastboot.cmd"] } else { &["fastboot"] };
+    for dir in dirs {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn fastboot_action(p: &Value) -> Value {
+    let op = s(p, "op");
+    let exe = match find_fastboot(&s(p, "exe")) {
+        Some(x) => x,
+        None => return json!({"ok": false, "error": "未找到 fastboot.exe，请将 fastboot 放入 ONLYLINK tools 目录，或在界面填写 fastboot 路径"}),
+    };
+    let serial = s(p, "serial").trim().to_string();
+    let mut args: Vec<String> = Vec::new();
+    if op != "devices" && !serial.is_empty() {
+        args.push("-s".into());
+        args.push(serial.clone());
+    }
+    match op.as_str() {
+        "devices" => {
+            args.push("devices".into());
+            args.push("-l".into());
+        }
+        "reboot" => args.push("reboot".into()),
+        "reboot-bootloader" => args.push("reboot-bootloader".into()),
+        "continue" => args.push("continue".into()),
+        "oem-edl" => {
+            args.push("oem".into());
+            args.push("edl".into());
+        }
+        "getvar" => {
+            args.push("getvar".into());
+            let v = s(p, "var");
+            args.push(if v.trim().is_empty() { "all".into() } else { v.trim().to_string() });
+        }
+        "flash" => {
+            let part = s(p, "partition").trim().to_string();
+            let image = s(p, "image").trim().to_string();
+            if part.is_empty() || image.is_empty() {
+                return json!({"ok": false, "error": "刷写分区需要填写分区名并选择镜像文件"});
+            }
+            args.push("flash".into());
+            args.push(part);
+            args.push(image);
+        }
+        "unlock" => {
+            args.push("flashing".into());
+            args.push("unlock".into());
+        }
+        "oem" => {
+            let arg = s(p, "arg").trim().to_string();
+            if arg.is_empty() {
+                return json!({"ok": false, "error": "缺少 OEM 子命令"});
+            }
+            args.push("oem".into());
+            args.push(arg);
+        }
+        "set-active" => {
+            let slot = s(p, "slot").trim().to_string();
+            if slot.is_empty() {
+                return json!({"ok": false, "error": "缺少槽位（a / b）"});
+            }
+            args.push("set_active".into());
+            args.push(slot);
+        }
+        _ => return json!({"ok": false, "error": format!("不支持的 fastboot 操作：{}", op)}),
+    }
+    let timeout = p.get("timeout").and_then(|x| x.as_u64()).unwrap_or(if op == "flash" { 300000 } else { 60000 }).clamp(3000, 600000);
+    let arg_refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
+    match run_raw(&exe, &arg_refs, timeout) {
+        Ok((c, o, e)) => {
+            let stdout = out_text(&o);
+            let stderr = out_text(&e);
+            let msg = if stderr.trim().is_empty() { stdout.clone() } else if stdout.trim().is_empty() { stderr.clone() } else { format!("{}\n{}", stdout, stderr) };
+            let mut items: Vec<Value> = Vec::new();
+            if op == "devices" {
+                for line in stdout.lines() {
+                    let toks: Vec<&str> = line.split_whitespace().collect();
+                    if toks.len() >= 2 {
+                        items.push(json!({"serial": toks[0], "state": toks[1], "desc": toks[2..].join(" ")}));
+                    }
+                }
+            }
+            json!({
+                "ok": c == 0,
+                "code": c,
+                "msg": msg.trim(),
+                "error": if c == 0 { String::new() } else if msg.trim().is_empty() { format!("fastboot 退出码 {}", c) } else { msg.trim().to_string() },
+                "items": items,
+                "exe": exe.to_string_lossy()
+            })
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+fn edl_scan_action() -> Value {
+    let mut edl = Vec::new();
+    let mut ports = Vec::new();
+    if let Ok(list) = serialport::available_ports() {
+        for p in list {
+            let mut item = json!({"port": p.port_name, "name": p.port_name});
+            let mut is_edl = false;
+            if let serialport::SerialPortType::UsbPort(info) = p.port_type {
+                let product = info.product.unwrap_or_default();
+                let low = product.to_ascii_lowercase();
+                if let Some(prod) = if product.is_empty() { None } else { Some(product.clone()) } {
+                    item["product"] = json!(prod);
+                }
+                item["vid"] = json!(format!("{:04x}", info.vid));
+                item["pid"] = json!(format!("{:04x}", info.pid));
+                if low.contains("9008") || low.contains("qdloader") || low.contains("qualcomm") || (info.vid == 0x05c6 && info.pid == 0x9008) {
+                    is_edl = true;
+                }
+            }
+            if is_edl {
+                item["state"] = json!("edl");
+                edl.push(item.clone());
+            }
+            ports.push(item);
+        }
+    }
+    let mut adb_boot = Vec::new();
+    if let Ok((_, o, e)) = adb_text("", &["devices", "-l"], 7000) {
+        let src = if o.trim().is_empty() { e } else { o };
+        for line in src.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('*') || line.starts_with("List of devices") {
+                continue;
+            }
+            let toks: Vec<&str> = line.split_whitespace().collect();
+            if toks.len() < 2 {
+                continue;
+            }
+            let state = toks[1];
+            if matches!(state, "bootloader" | "recovery" | "sideload" | "edl" | "fastbootd") {
+                adb_boot.push(json!({"serial": toks[0], "state": state, "desc": toks[2..].join(" ")}));
+            }
+        }
+    }
+    let fbe = find_fastboot("");
+    json!({
+        "ok": true,
+        "edl": edl,
+        "serial_ports": ports,
+        "adb_boot": adb_boot,
+        "fastboot_available": fbe.is_some(),
+        "fastboot_exe": fbe.map(|x| x.to_string_lossy().to_string()).unwrap_or_default()
+    })
+}
+
+fn find_apksigner(custom: &str) -> Option<String> {
+    let c = custom.trim();
+    if !c.is_empty() && Path::new(c).is_file() {
+        return Some(c.to_string());
+    }
+    let mut roots: Vec<String> = Vec::new();
+    for k in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() { roots.push(v); }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() { roots.push(format!("{}\\Android\\Sdk", local)); }
+    }
+    roots.push("C:\\Android\\Sdk".into());
+    for root in roots {
+        let bt = Path::new(&root).join("build-tools");
+        if let Ok(rd) = std::fs::read_dir(&bt) {
+            let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).filter(|p| p.is_dir()).collect();
+            dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            for d in dirs {
+                for name in ["apksigner.bat", "apksigner.exe"] {
+                    let p = d.join(name);
+                    if p.is_file() { return Some(p.to_string_lossy().to_string()); }
+                }
+            }
+        }
+    }
+    for name in ["apksigner.bat", "apksigner.exe", "apksigner"] {
+        if let Ok(o) = Command::new("where").arg(name).output() {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout);
+                if let Some(line) = s.lines().map(|x| x.trim()).find(|x| !x.is_empty() && Path::new(x).is_file()) {
+                    return Some(line.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_java_home() -> Option<String> {
+    if let Ok(jh) = std::env::var("JAVA_HOME") {
+        let j = jh.trim();
+        if !j.is_empty() && (Path::new(j).join("bin").join("java.exe").is_file() || Path::new(j).join("bin").join("keytool.exe").is_file()) {
+            return Some(j.to_string());
+        }
+    }
+    let mut cands: Vec<String> = Vec::new();
+    for k in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() {
+                cands.push(format!("{}\\Android\\Android Studio\\jbr", v));
+                cands.push(format!("{}\\Android\\Android Studio\\jre", v));
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            cands.push(format!("{}\\Programs\\Android Studio\\jbr", local));
+        }
+    }
+    for c in cands {
+        let p = Path::new(&c);
+        if p.join("bin").join("java.exe").is_file() || p.join("bin").join("keytool.exe").is_file() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn find_keytool(custom: &str) -> Option<String> {
+    let c = custom.trim();
+    if !c.is_empty() && Path::new(c).is_file() {
+        return Some(c.to_string());
+    }
+    if let Some(jh) = find_java_home() {
+        let p = Path::new(&jh).join("bin").join("keytool.exe");
+        if p.is_file() { return Some(p.to_string_lossy().to_string()); }
+    }
+    for name in ["keytool.exe", "keytool"] {
+        if let Ok(o) = Command::new("where").arg(name).output() {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout);
+                if let Some(line) = s.lines().map(|x| x.trim()).find(|x| !x.is_empty() && Path::new(x).is_file()) {
+                    return Some(line.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn apk_keygen_action(p: &Value) -> Value {
+    let mut ks = s(p, "keystore");
+    if ks.trim().is_empty() {
+        let up = std::env::var("USERPROFILE").unwrap_or_default();
+        ks = format!("{}\\Documents\\ONLYLINK\\keys\\onlylink.jks", up);
+    }
+    let ks_path = PathBuf::from(&ks);
+    if ks_path.exists() {
+        return json!({"ok":false, "error": format!("密钥库已存在：{}", ks)});
+    }
+    if let Some(parent) = ks_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return json!({"ok":false, "error": format!("无法创建目录：{}", e)});
+        }
+    }
+    let alias = {
+        let a = s(p, "alias");
+        if a.trim().is_empty() { "onlylink".to_string() } else { a.trim().to_string() }
+    };
+    if !alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+        return json!({"ok":false, "error":"密钥别名包含非法字符"});
+    }
+    let pass = s(p, "store_pass");
+    if pass.len() < 6 {
+        return json!({"ok":false, "error":"密钥库密码至少 6 位"});
+    }
+    let key_pass = {
+        let k = s(p, "key_pass");
+        if k.is_empty() { pass.clone() } else { k }
+    };
+    let dname = {
+        let d = s(p, "dname");
+        if d.trim().is_empty() { "CN=ONLYLINK".to_string() } else { d.trim().to_string() }
+    };
+    let exe = match find_keytool(&s(p, "exe")) {
+        Some(e) => e,
+        None => return json!({"ok":false, "error":"未找到 keytool，请安装 JDK 并配置 JAVA_HOME 或 PATH"}),
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args([
+        "-genkeypair", "-v",
+        "-keystore", &ks,
+        "-alias", &alias,
+        "-keyalg", "RSA",
+        "-keysize", "2048",
+        "-validity", "10000",
+        "-storepass", &pass,
+        "-keypass", &key_pass,
+        "-dname", &dname,
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(o) if o.status.success() && ks_path.is_file() => {
+            let text = String::from_utf8_lossy(&o.stdout).to_string();
+            json!({"ok":true, "path":ks, "alias":alias, "output":text.chars().take(1200).collect::<String>()})
+        }
+        Ok(o) => {
+            let mut t = String::from_utf8_lossy(&o.stderr).to_string();
+            if t.trim().is_empty() { t = String::from_utf8_lossy(&o.stdout).to_string(); }
+            json!({"ok":false, "error": format!("生成密钥失败：{}", t.trim().chars().take(1200).collect::<String>())})
+        }
+        Err(e) => json!({"ok":false, "error": format!("无法运行 keytool：{}", e)}),
+    }
+}
+
+fn apk_sign_action(p: &Value) -> Value {
+    let input = s(p, "path").trim().to_string();
+    if input.is_empty() || !Path::new(&input).is_file() {
+        return json!({"ok":false, "error": format!("APK 文件不存在：{}", input)});
+    }
+    let mut out = s(p, "out").trim().to_string();
+    if out.is_empty() {
+        let in_path = Path::new(&input);
+        let stem = in_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| "app".into());
+        let parent = in_path.parent().map(|x| x.to_path_buf()).unwrap_or_default();
+        out = parent.join(format!("{}_signed.apk", stem)).to_string_lossy().to_string();
+    }
+    if out.eq_ignore_ascii_case(&input) {
+        return json!({"ok":false, "error":"输出路径不能与原 APK 相同"});
+    }
+    if let Some(parent) = Path::new(&out).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&out);
+    let ks = s(p, "ks").trim().to_string();
+    if ks.is_empty() || !Path::new(&ks).is_file() {
+        return json!({"ok":false, "error": format!("密钥库不存在：{}", ks)});
+    }
+    let alias = {
+        let a = s(p, "ks_alias");
+        if a.trim().is_empty() { "onlylink".to_string() } else { a.trim().to_string() }
+    };
+    let ks_pass = s(p, "ks_pass");
+    if ks_pass.is_empty() {
+        return json!({"ok":false, "error":"请输入密钥库密码"});
+    }
+    let key_pass = {
+        let k = s(p, "key_pass");
+        if k.is_empty() { ks_pass.clone() } else { k }
+    };
+    let exe = match find_apksigner(&s(p, "tool")) {
+        Some(e) => e,
+        None => return json!({"ok":false, "error":"未找到 apksigner，请安装 Android SDK Build-Tools，或在输入框中填写 apksigner.bat 路径"}),
+    };
+    let args: Vec<String> = vec![
+        "sign".into(),
+        "--ks".into(), ks.clone(),
+        "--ks-key-alias".into(), alias,
+        "--ks-pass".into(), "env:ONLYLINK_KS_PASS".into(),
+        "--key-pass".into(), "env:ONLYLINK_KEY_PASS".into(),
+        "--out".into(), out.clone(),
+        input.clone(),
+    ];
+    let lower = exe.to_ascii_lowercase();
+    let mut cmd = if lower.ends_with(".bat") || lower.ends_with(".cmd") {
+        let quoted = args.iter().map(|a| format!("\"{}\"", a.replace('"', "\\\""))).collect::<Vec<_>>().join(" ");
+        let line = format!("\"{}\" {}", exe, quoted);
+        let mut c = Command::new("cmd");
+        c.arg("/C");
+        c.raw_arg(&line);
+        c
+    } else {
+        let mut c = Command::new(&exe);
+        c.args(&args);
+        c
+    };
+    if lower.ends_with(".bat") || lower.ends_with(".cmd") {
+        if let Some(jh) = find_java_home() {
+            cmd.env("JAVA_HOME", &jh);
+            if let Ok(path) = std::env::var("PATH") {
+                cmd.env("PATH", format!("{}\\bin;{}", jh, path));
+            }
+        }
+    }
+    cmd.env("ONLYLINK_KS_PASS", &ks_pass)
+        .env("ONLYLINK_KEY_PASS", &key_pass)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(o) if o.status.success() && Path::new(&out).is_file() => {
+            let text = String::from_utf8_lossy(&o.stdout).to_string();
+            let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            json!({"ok":true, "path":out, "size":size, "output":text.chars().take(1200).collect::<String>()})
+        }
+        Ok(o) => {
+            let mut t = String::from_utf8_lossy(&o.stderr).to_string();
+            let so = String::from_utf8_lossy(&o.stdout).to_string();
+            if !so.trim().is_empty() { t = format!("{}\n{}", t, so); }
+            json!({"ok":false, "error": format!("签名失败：{}", t.trim().chars().take(1500).collect::<String>())})
+        }
+        Err(e) => json!({"ok":false, "error": format!("无法运行 apksigner：{}", e)}),
+    }
+}
+
 pub fn dispatch(p: &Value) -> Value {
     ensure_startup_ready();
     let action = s(p, "action");
@@ -4269,6 +5943,21 @@ pub fn dispatch(p: &Value) -> Value {
         "connect" => connect_addr(&s(p, "addr")),
         "disconnect" => disconnect_addr(&s(p, "addr")),
         "find" => find_devices(p),
+        "pair" => pair_action(p),
+        "mdns" => mdns_action(),
+        "forward" => adb_ports_action(p, false),
+        "reverse" => adb_ports_action(p, true),
+        "fastboot" => fastboot_action(p),
+        "edl_scan" => edl_scan_action(),
+        "apk_analyze" => match crate::apk::analyze(&s(p, "path")) {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+        "apk_sign" => apk_sign_action(p),
+        "apk_keygen" => apk_keygen_action(p),
+        "logcat_poll" => logcat_poll_action(p),
+        "logcat_clear" => logcat_clear_action(p),
+        "logcat_save" => logcat_save_action(p),
         "info" => info(&s(p, "serial")),
         "wm_size" => wm_size(&s(p, "serial")),
         "apps" => apps(&s(p, "serial"), p.get("meta").and_then(|x| x.as_bool()).unwrap_or(true), p.get("cached").and_then(|x| x.as_bool()).unwrap_or(false)),
@@ -4291,6 +5980,9 @@ pub fn dispatch(p: &Value) -> Value {
         "reboot" => reboot(&s(p, "serial"), &s(p, "mode")),
         "partitions" => partitions(&s(p, "serial")),
         "backup_start" => start_backup(p),
+        "restore_start" => start_restore(p),
+        "app_data_backup" => start_app_data_backup(p),
+        "app_data_restore" => start_app_data_restore(p),
         "backup_job" => job_status(&s(p, "id")),
         "backup_cancel" => cancel_job(&s(p, "id")),
         "jobs" => {
