@@ -5512,7 +5512,7 @@ function serialQueueLog(s, text, dir){
   if (dir === 'RX' && q.logRx === false) return;
   if (dir === 'TX' && q.logTx === false) return;
   if (!s.ws || s.ws.readyState !== 1) return;
-  const plain = stripTerminalAnsi(text);
+  const plain = stripTerminalAnsi(text).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
   if (!plain) return;
   const bk = dir === 'TX' ? 'logPendingTx' : 'logPendingRx';
   const tk = dir === 'TX' ? 'logTimerTx' : 'logTimerRx';
@@ -8313,7 +8313,7 @@ function refreshHostMenu(menu, rerender){
   if (btn && btn.disabled) return;
   if (btn){ btn.disabled = true; btn.classList.add('is-busy'); }
   let adbP = null;
-  try { adbP = (typeof window.__adbRefresh === 'function') ? window.__adbRefresh() : null; } catch(e){ adbP = null; }
+  try { adbP = (typeof window.__adbRefresh === 'function') ? window.__adbRefresh({ scan: true }) : null; } catch(e){ adbP = null; }
   let presetP = null;
   let serialP = null;
   try { presetP = refreshPresetStatuses(); } catch(e){ presetP = null; }
@@ -16339,7 +16339,7 @@ function bindScriptDragSort(){
   document.addEventListener('visibilitychange', ()=>{ if (document.hidden) finish(); });
 }
 if (el.manageScriptList) bindScriptDragSort();
-const APP_VERSION = '11.0.0';
+const APP_VERSION = '12.0.0';
 const UPDATE_CACHE_KEY = 'sshlink.update.cache';
 const UPDATE_PROMPT_KEY = 'sshlink.update.prompted';
 const REPO_URL = 'https://github.com/Onlyoooooo/onlylink';

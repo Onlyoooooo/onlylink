@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -71,6 +71,86 @@ fn send(out: &UnboundedSender<String>, v: serde_json::Value) {
     let _ = out.send(v.to_string());
 }
 
+const LOG_BOM: &[u8; 3] = b"\xEF\xBB\xBF";
+
+fn is_log_control(b: u8) -> bool {
+    (b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t') || b == 0x7F
+}
+
+fn clean_log_data(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for &b in data {
+        if !is_log_control(b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn normalize_existing_log(path: &Path) -> std::io::Result<()> {
+    let mut src = File::open(path)?;
+    let mut buf = [0u8; 65536];
+    let mut first = true;
+    let mut has_bom = false;
+    let mut dirty = false;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if first {
+            has_bom = n >= 3 && buf[..3] == *LOG_BOM;
+            first = false;
+        }
+        if buf[..n].iter().any(|&b| is_log_control(b)) {
+            dirty = true;
+            break;
+        }
+    }
+    if has_bom && !dirty {
+        return Ok(());
+    }
+    drop(src);
+    let tmp = path.with_file_name(format!(
+        "{}.clean.tmp",
+        path.file_name().and_then(|x| x.to_str()).unwrap_or("serial-log")
+    ));
+    let mut src = File::open(path)?;
+    if has_bom {
+        let mut bom = [0u8; 3];
+        let _ = src.read_exact(&mut bom);
+    }
+    let mut dst = File::create(&tmp)?;
+    dst.write_all(LOG_BOM)?;
+    let mut tail = 0u8;
+    let mut any = false;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let mut chunk = Vec::with_capacity(n);
+        for &b in &buf[..n] {
+            if !is_log_control(b) {
+                chunk.push(b);
+            }
+        }
+        if !chunk.is_empty() {
+            dst.write_all(&chunk)?;
+            tail = *chunk.last().unwrap_or(&0);
+            any = true;
+        }
+    }
+    if any && tail != b'\n' {
+        dst.write_all(b"\r\n")?;
+    }
+    dst.flush()?;
+    drop(dst);
+    drop(src);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 fn open_log(cfg: &SerialCfg) -> (Option<File>, String) {
     if !cfg.log_enabled {
         return (None, String::new());
@@ -83,16 +163,23 @@ fn open_log(cfg: &SerialCfg) -> (Option<File>, String) {
     let _ = std::fs::create_dir_all(&dir);
     let safe_port = cfg.port.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
     let path = PathBuf::from(&dir).join(format!("{}.txt", safe_port));
-    match OpenOptions::new().create(true).append(true).open(&path) {
+    let existed_nonempty = std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+    if existed_nonempty {
+        let _ = normalize_existing_log(&path);
+    }
+    match OpenOptions::new().create(true).append(true).read(true).open(&path) {
         Ok(mut f) => {
-            
             if let Ok(meta) = f.metadata() {
-                if meta.len() > 0 {
+                if meta.len() == 0 {
+                    let _ = f.write_all(LOG_BOM);
+                    let _ = f.flush();
+                } else if meta.len() > 3 {
                     let mut last = [0u8; 1];
                     use std::io::Seek;
                     if f.seek(std::io::SeekFrom::End(-1)).is_ok() && f.read_exact(&mut last).is_ok() {
                         if last[0] != b'\n' {
                             let _ = f.write_all(b"\r\n");
+                            let _ = f.flush();
                         }
                     }
                 }
@@ -280,8 +367,11 @@ fn run(mut cfg: SerialCfg, rx: Receiver<Cmd>, out: UnboundedSender<String>) {
                 Ok(Cmd::LogText(dir, data)) => {
                     if let Some(f) = logf.as_mut() {
                         if (dir == "RX" && cfg.log_rx) || (dir == "TX" && cfg.log_tx) {
-                            let _ = f.write_all(&data);
-                            let _ = f.flush();
+                            let clean = clean_log_data(&data);
+                            if !clean.is_empty() {
+                                let _ = f.write_all(&clean);
+                                let _ = f.flush();
+                            }
                         }
                     }
                 }

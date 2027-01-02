@@ -754,7 +754,12 @@ window.__adbAddHost = (rawAddr, note, connect)=>{
   return { ok:true, addr };
 };
 window.__adbCardClick = (card)=>{ handleCard(card); };
-window.__adbRefresh = ()=>{ ensureAdbStarted(); return refreshDevices(true); };
+window.__adbRefresh = (opts)=>{
+  ensureAdbStarted();
+  if (!(opts && opts.scan)) return refreshDevices(true);
+  if (finding) return refreshDevices(true);
+  return searchLan({ auto:true }).then(()=>refreshDevices(true)).catch(()=>refreshDevices(true));
+};
 window.__adbApiState = ()=>{
   const hosts = loadHosts();
   const devs = devices.map((d)=>({
